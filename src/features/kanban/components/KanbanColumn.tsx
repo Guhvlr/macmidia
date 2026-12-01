@@ -135,7 +135,7 @@ const KanbanColumnInner = ({ id, dbId, title, color, cards, count, employeeId, o
           >
             <SortableContext items={visibleCardIds} strategy={verticalListSortingStrategy}>
               {visibleCards.map(card => (
-                <SortableKanbanCard key={card.id} card={card} />
+                <SortableKanbanCard key={card.id} card={card} boardEmployeeId={employeeId || undefined} />
               ))}
             </SortableContext>
 

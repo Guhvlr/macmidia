@@ -6,9 +6,10 @@ import type { KanbanCard as KanbanCardType } from '@/contexts/app-types';
 
 interface SortableKanbanCardProps {
   card: KanbanCardType;
+  boardEmployeeId?: string;
 }
 
-export const SortableKanbanCard = memo(function SortableKanbanCard({ card }: SortableKanbanCardProps) {
+export const SortableKanbanCard = memo(function SortableKanbanCard({ card, boardEmployeeId }: SortableKanbanCardProps) {
   const {
     attributes,
     listeners,
@@ -37,7 +38,7 @@ export const SortableKanbanCard = memo(function SortableKanbanCard({ card }: Sor
       style={style}
       className={`touch-manipulation ${isDragging ? 'z-50 pointer-events-none' : ''}`}
     >
-      <KanbanCard card={card} dragAttributes={attributes} dragListeners={listeners} />
+      <KanbanCard card={card} boardEmployeeId={boardEmployeeId} dragAttributes={attributes} dragListeners={listeners} />
     </div>
   );
 });

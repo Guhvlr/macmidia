@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, lazy, Suspense, memo } from 'react';
 import type { KanbanCard as KanbanCardType, Employee, SystemUser } from '@/contexts/app-types';
 import type { QueuedTask } from '@/contexts/KanbanContext';
 import Timer from './Timer';
-import { Image as ImageIcon, MessageSquare, CheckSquare, AlignLeft, UploadCloud, Loader2, CheckCircle2, AlertTriangle, Smartphone, Sparkles, Clock, MoveRight, Copy, Send } from 'lucide-react';
+import { Image as ImageIcon, MessageSquare, CheckSquare, AlignLeft, UploadCloud, Loader2, CheckCircle2, AlertTriangle, Smartphone, Sparkles, Clock, MoveRight, Copy, Send, Link2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { compressImage, createThumbnail } from '@/lib/utils';
 import { useApp } from '@/contexts/useApp';
@@ -25,6 +25,7 @@ const CardDetailDialog = lazy(() => import('./CardDetailDialog'));
 interface KanbanCardProps {
   card: KanbanCardType;
   employee?: Employee;
+  mirroredFrom?: string;
   mainTask?: QueuedTask;
   updateKanbanCard: (id: string, updates: Partial<KanbanCardType>, actionDescription?: string) => Promise<void>;
   moveKanbanCard: (id: string, column: string) => Promise<void>;
@@ -34,7 +35,7 @@ interface KanbanCardProps {
   dragListeners?: any;
 }
 
-const KanbanCardInner = ({ card, employee, mainTask, updateKanbanCard, moveKanbanCard, uploadKanbanAsset, triggerAICorrection, dragAttributes, dragListeners }: KanbanCardProps) => {
+const KanbanCardInner = ({ card, employee, mirroredFrom, mainTask, updateKanbanCard, moveKanbanCard, uploadKanbanAsset, triggerAICorrection, dragAttributes, dragListeners }: KanbanCardProps) => {
   const [detailOpen, setDetailOpen] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const [isSendingToPost, setIsSendingToPost] = useState(false);
@@ -308,6 +309,15 @@ const KanbanCardInner = ({ card, employee, mainTask, updateKanbanCard, moveKanba
               })}
             </div>
           )}
+          {mirroredFrom && (
+            <div
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/30 text-sky-300 text-[9px] font-extrabold uppercase tracking-wider w-fit"
+              title={`Card vinculado do Kanban de ${mirroredFrom}`}
+            >
+              <Link2 className="w-2.5 h-2.5 flex-shrink-0" />
+              <span className="truncate max-w-[180px]">{mirroredFrom}</span>
+            </div>
+          )}
           <h4 className="font-bold text-[13px] text-white leading-tight uppercase line-clamp-2">{card.clientName}</h4>
           {card.calendarClientName && (
             <div className="flex items-center gap-1 text-[10px] text-orange-500/80 font-bold uppercase tracking-wider">
@@ -533,6 +543,7 @@ const KanbanCard = memo(KanbanCardInner, (prev, next) => {
     prev.card.calendarClientId === next.card.calendarClientId &&
     prev.card.calendarClientName === next.card.calendarClientName &&
     prev.employee === next.employee &&
+    prev.mirroredFrom === next.mirroredFrom &&
     prev.mainTask === next.mainTask
   );
 });
@@ -541,14 +552,16 @@ KanbanCard.displayName = 'KanbanCard';
 
 
 
-const KanbanCardContainer = memo(({ card, dragAttributes, dragListeners }: { card: KanbanCardType, dragAttributes?: any, dragListeners?: any }) => {
+const KanbanCardContainer = memo(({ card, boardEmployeeId, dragAttributes, dragListeners }: { card: KanbanCardType, boardEmployeeId?: string, dragAttributes?: any, dragListeners?: any }) => {
   const { employees, activeTasks, updateKanbanCard, moveKanbanCard, uploadKanbanAsset, triggerAICorrection } = useApp();
   const employee = employees.find(e => e.id === card.employeeId);
+  const mirroredFrom = boardEmployeeId && card.employeeId !== boardEmployeeId ? employee?.name : undefined;
   const mainTask = activeTasks.length > 0 ? activeTasks.find(t => t.cardId === card.id) : undefined;
   return (
     <KanbanCard 
       card={card} 
       employee={employee}
+      mirroredFrom={mirroredFrom}
       mainTask={mainTask}
       updateKanbanCard={updateKanbanCard} 
       moveKanbanCard={moveKanbanCard}

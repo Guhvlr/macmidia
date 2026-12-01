@@ -28,7 +28,8 @@ import {
   ChevronRight,
   Sparkles,
   CheckCircle2,
-  Users
+  Users,
+  Link2
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
@@ -42,6 +43,8 @@ import { SortableContext, horizontalListSortingStrategy } from '@dnd-kit/sortabl
 import { KanbanBoardDndContext } from '@/features/kanban/components/KanbanBoardDndContext';
 import { MobileKanbanBoard } from '@/features/kanban/components/MobileKanbanBoard';
 import { useCalendarTeamLinks, useEmployeeCalendarLoadout } from '@/features/calendar/hooks/useCalendarTeamData';
+import { isMirroredKanbanColumn, useKanbanBoardLinks } from '@/features/kanban/hooks/useKanbanBoardLinks';
+import { normalizeColumnKey } from '@/features/kanban/utils/cardOrder';
 
 const COLUMN_COLORS = [
   { value: 'bg-info', label: 'Azul' },
@@ -64,6 +67,8 @@ const Employee = () => {
 
   // Vínculo de clientes do calendário + Loadout (Subpastas & Rascunho sempre visível)
   const { links, toggleClientEmployee, getEmployeeClients } = useCalendarTeamLinks();
+  // Vínculo de espelhamento entre Kanbans da equipe (ex: ABC → Gustavo nas colunas padrão)
+  const { links: boardLinks, getSourcesForTarget } = useKanbanBoardLinks();
   const {
     loadout,
     updateNotes,
@@ -154,7 +159,27 @@ const Employee = () => {
 
   const employee = useMemo(() => employees.find(e => e.id === id), [employees, id]);
 
-  const allCards = useMemo(() => kanbanCards.filter(c => c.employeeId === id && c.column !== 'postado'), [kanbanCards, id]);
+  const linkedSourceEmployees = useMemo(() => {
+    if (!id) return [];
+    const sourceIds = getSourcesForTarget(id);
+    return employees.filter(e => e.id !== id && sourceIds.includes(e.id));
+  }, [id, employees, getSourcesForTarget, boardLinks]);
+
+  const linkedSourceIdSet = useMemo(
+    () => new Set(linkedSourceEmployees.map(e => e.id)),
+    [linkedSourceEmployees]
+  );
+
+  const allCards = useMemo(() => {
+    return kanbanCards.filter(c => {
+      if (c.column === 'postado') return false;
+      if (c.employeeId === id) return true;
+      if (linkedSourceIdSet.has(c.employeeId)) {
+        return isMirroredKanbanColumn(c.column);
+      }
+      return false;
+    });
+  }, [kanbanCards, id, linkedSourceIdSet]);
   
   const cards = useMemo(() => {
     let filtered = allCards;
@@ -171,15 +196,19 @@ const Employee = () => {
       const normalize = (v?: string | null) =>
         (v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
       const q = normalize(searchQuery.trim());
-      filtered = filtered.filter(c =>
-        normalize(c.clientName).includes(q) ||
-        normalize(c.description).includes(q) ||
-        normalize(c.calendarClientName).includes(q)
-      );
+      filtered = filtered.filter(c => {
+        const originName = employees.find(e => e.id === c.employeeId)?.name;
+        return (
+          normalize(c.clientName).includes(q) ||
+          normalize(c.description).includes(q) ||
+          normalize(c.calendarClientName).includes(q) ||
+          normalize(originName).includes(q)
+        );
+      });
     }
     
     return filtered;
-  }, [allCards, searchQuery, memberFilter]);
+  }, [allCards, searchQuery, memberFilter, employees]);
 
   // Oculta a coluna Postado do Kanban do usuário (centralizada apenas no Postagem)
   const columns = useMemo(() => employee ? getColumnsForEmployee(employee.id).filter(c => c.columnKey !== 'postado') : [], [employee, getColumnsForEmployee]);
@@ -187,9 +216,20 @@ const Employee = () => {
   // Pre-group cards by column key to avoid O(n) filter per column
   const cardsByColumn = useMemo(() => {
     const grouped: Record<string, typeof cards> = {};
-    columns.forEach(col => { grouped[col.columnKey] = []; });
+    const normalizedToColKey: Record<string, string> = {};
+    columns.forEach(col => {
+      grouped[col.columnKey] = [];
+      normalizedToColKey[normalizeColumnKey(col.columnKey)] = col.columnKey;
+    });
     cards.forEach(card => {
-      if (grouped[card.column]) grouped[card.column].push(card);
+      if (grouped[card.column]) {
+        grouped[card.column].push(card);
+      } else {
+        const mappedKey = normalizedToColKey[normalizeColumnKey(card.column)];
+        if (mappedKey && grouped[mappedKey]) {
+          grouped[mappedKey].push(card);
+        }
+      }
     });
     return grouped;
   }, [cards, columns]);
@@ -753,7 +793,20 @@ const Employee = () => {
             )}
             <div>
               <h1 className="text-lg font-bold text-foreground">{employee.name}</h1>
-              <p className="text-[11px] text-muted-foreground">{employee.role}</p>
+              <div className="flex items-center gap-2 flex-wrap">
+                <p className="text-[11px] text-muted-foreground">{employee.role}</p>
+                {loggedUserRole !== 'GUEST' && linkedSourceEmployees.length > 0 && (
+                  <span
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-500/10 border border-sky-500/25 text-sky-300 text-[10px] font-bold"
+                    title="Cards das colunas padrão desses quadros aparecem aqui em tempo real"
+                  >
+                    <Link2 className="w-3 h-3 flex-shrink-0" />
+                    <span>
+                      Recebendo de: {linkedSourceEmployees.map(s => s.name).join(', ')}
+                    </span>
+                  </span>
+                )}
+              </div>
             </div>
             {loggedUserRole === 'ADMIN' && (
               <Button variant="ghost" size="icon" onClick={() => setShowDeleteEmployee(true)} className="ml-4 text-muted-foreground hover:bg-destructive/20 hover:text-destructive rounded-xl transition-all">

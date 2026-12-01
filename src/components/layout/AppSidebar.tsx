@@ -3,6 +3,20 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { useApp } from '@/contexts/useApp';
 import { getStuckCards } from '@/features/kanban/utils/stuckCards';
 import { getStoredEmployeeOrder, saveStoredEmployeeOrder, sortEmployeesByCustomOrder } from '@/utils/employeeOrder';
+import { useKanbanBoardLinks } from '@/features/kanban/hooks/useKanbanBoardLinks';
+import {
+  ContextMenu,
+  ContextMenuCheckboxItem,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuLabel,
+  ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
+  ContextMenuTrigger,
+} from '@/components/ui/context-menu';
+import { toast } from 'sonner';
 import { 
   LayoutDashboard, 
   Users, 
@@ -25,7 +39,11 @@ import {
   Zap,
   FileText,
   Wallet,
-  Instagram
+  Instagram,
+  Link2,
+  Unlink,
+  ArrowRight,
+  Inbox
 } from 'lucide-react';
 import defaultLogo from '@/assets/logo-mac-midia.png';
 
@@ -64,6 +82,12 @@ const AppSidebar = ({ collapsed, onToggle, teamOpen, onTeamToggle }: Props) => {
 
   const [employeeOrder, setEmployeeOrder] = useState<string[]>(() => getStoredEmployeeOrder());
   const [isReordering, setIsReordering] = useState(false);
+  const {
+    toggleBoardLink,
+    clearSourceLinks,
+    getTargetsForSource,
+    getSourcesForTarget,
+  } = useKanbanBoardLinks();
 
   useEffect(() => {
     const handleOrderChange = () => {
@@ -196,9 +220,39 @@ const AppSidebar = ({ collapsed, onToggle, teamOpen, onTeamToggle }: Props) => {
 
                     {sortedEmployees.map((emp, index) => {
                       const isSelected = location.pathname === `/funcionario/${emp.id}`;
-                      return (
+                      const isGuest = loggedUserRole === 'GUEST';
+                      const targetIds = isGuest
+                        ? []
+                        : getTargetsForSource(emp.id).filter(tid =>
+                            employees.some(e => e.id === tid)
+                          );
+                      const sourceIds = isGuest
+                        ? []
+                        : getSourcesForTarget(emp.id).filter(sid =>
+                            employees.some(e => e.id === sid)
+                          );
+                      const hasAnyLink = targetIds.length > 0 || sourceIds.length > 0;
+                      const otherEmployees = sortedEmployees.filter(other => other.id !== emp.id);
+
+                      const linkTooltipParts: string[] = [];
+                      if (targetIds.length > 0) {
+                        const names = targetIds
+                          .map(tid => employees.find(e => e.id === tid)?.name)
+                          .filter(Boolean)
+                          .join(', ');
+                        if (names) linkTooltipParts.push(`Envia para: ${names}`);
+                      }
+                      if (sourceIds.length > 0) {
+                        const names = sourceIds
+                          .map(sid => employees.find(e => e.id === sid)?.name)
+                          .filter(Boolean)
+                          .join(', ');
+                        if (names) linkTooltipParts.push(`Recebe de: ${names}`);
+                      }
+                      const linkTooltip = linkTooltipParts.join(' • ');
+
+                      const rowContent = (
                         <div
-                          key={emp.id}
                           className={`group/emp flex items-center justify-between rounded-lg px-2 py-1.5 transition-all duration-200 ${
                             isSelected
                               ? 'text-primary bg-primary/10 border border-primary/25 shadow-sm'
@@ -210,7 +264,11 @@ const AppSidebar = ({ collapsed, onToggle, teamOpen, onTeamToggle }: Props) => {
                             type="button"
                             onClick={() => navigate(`/funcionario/${emp.id}`)}
                             className="flex items-center gap-2 flex-1 min-w-0 text-left"
-                            title={`Abrir Kanban de ${emp.name}`}
+                            title={
+                              linkTooltip
+                                ? `Abrir Kanban de ${emp.name} (${linkTooltip})`
+                                : `Abrir Kanban de ${emp.name}`
+                            }
                           >
                             {emp.photoUrl ? (
                               <img
@@ -226,6 +284,14 @@ const AppSidebar = ({ collapsed, onToggle, teamOpen, onTeamToggle }: Props) => {
                             <span className="truncate text-[9.5px] font-extrabold uppercase tracking-wider">
                               {emp.name}
                             </span>
+                            {hasAnyLink && (
+                              <span
+                                title={linkTooltip}
+                                className="flex-shrink-0 text-sky-400/80 group-hover/emp:hidden"
+                              >
+                                <Link2 className="w-3 h-3" />
+                              </span>
+                            )}
                           </button>
 
                           {/* Controles de reordenação: Mover ao Topo / Subir / Descer */}
@@ -271,6 +337,116 @@ const AppSidebar = ({ collapsed, onToggle, teamOpen, onTeamToggle }: Props) => {
                             )}
                           </div>
                         </div>
+                      );
+
+                      if (loggedUserRole !== 'ADMIN') {
+                        return <div key={emp.id}>{rowContent}</div>;
+                      }
+
+                      return (
+                        <ContextMenu key={emp.id}>
+                          <ContextMenuTrigger asChild>{rowContent}</ContextMenuTrigger>
+                          <ContextMenuContent className="bg-[#18181b] border-white/10 text-white rounded-xl shadow-2xl min-w-[230px] p-1.5 z-[99999]">
+                            <ContextMenuLabel className="px-2 py-1 text-[10px] font-black uppercase tracking-wider text-white/50 truncate">
+                              Kanban: {emp.name}
+                            </ContextMenuLabel>
+                            <ContextMenuSeparator className="bg-white/10" />
+
+                            <ContextMenuSub>
+                              <ContextMenuSubTrigger className="text-[12px] font-semibold text-white/85 focus:bg-white/10 focus:text-white data-[state=open]:bg-white/10 data-[state=open]:text-white rounded-lg px-2.5 py-2 cursor-pointer gap-2">
+                                <ArrowRight className="w-3.5 h-3.5 text-sky-400 flex-shrink-0" />
+                                <span className="flex-1">Vincular a outro Kanban</span>
+                                {targetIds.length > 0 && (
+                                  <span className="text-[10px] font-black px-1.5 py-0.5 rounded-full bg-sky-500/20 text-sky-300">
+                                    {targetIds.length}
+                                  </span>
+                                )}
+                              </ContextMenuSubTrigger>
+                              <ContextMenuSubContent className="bg-[#18181b] border-white/10 text-white rounded-xl shadow-2xl min-w-[210px] max-h-72 overflow-y-auto custom-scrollbar p-1.5 z-[99999]">
+                                <ContextMenuLabel className="px-2 py-1 text-[10px] font-bold text-white/45">
+                                  Cards de {emp.name} aparecem em:
+                                </ContextMenuLabel>
+                                <ContextMenuSeparator className="bg-white/10" />
+                                {otherEmployees.map(target => {
+                                  const isLinked = targetIds.includes(target.id);
+                                  return (
+                                    <ContextMenuCheckboxItem
+                                      key={target.id}
+                                      checked={isLinked}
+                                      onSelect={async (e) => {
+                                        e.preventDefault();
+                                        const res = await toggleBoardLink(emp.id, target.id);
+                                        toast.success(
+                                          res.linked
+                                            ? `Cards de "${emp.name}" agora aparecem no Kanban de "${target.name}".`
+                                            : `Vínculo de "${emp.name}" → "${target.name}" removido.`
+                                        );
+                                      }}
+                                      className="text-[12px] font-semibold text-white/85 focus:bg-white/10 focus:text-white rounded-lg cursor-pointer"
+                                    >
+                                      <span className="truncate">{target.name}</span>
+                                    </ContextMenuCheckboxItem>
+                                  );
+                                })}
+                              </ContextMenuSubContent>
+                            </ContextMenuSub>
+
+                            <ContextMenuSub>
+                              <ContextMenuSubTrigger className="text-[12px] font-semibold text-white/85 focus:bg-white/10 focus:text-white data-[state=open]:bg-white/10 data-[state=open]:text-white rounded-lg px-2.5 py-2 cursor-pointer gap-2">
+                                <Inbox className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
+                                <span className="flex-1">Receber cards de</span>
+                                {sourceIds.length > 0 && (
+                                  <span className="text-[10px] font-black px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300">
+                                    {sourceIds.length}
+                                  </span>
+                                )}
+                              </ContextMenuSubTrigger>
+                              <ContextMenuSubContent className="bg-[#18181b] border-white/10 text-white rounded-xl shadow-2xl min-w-[210px] max-h-72 overflow-y-auto custom-scrollbar p-1.5 z-[99999]">
+                                <ContextMenuLabel className="px-2 py-1 text-[10px] font-bold text-white/45">
+                                  Mostrar no Kanban de {emp.name}:
+                                </ContextMenuLabel>
+                                <ContextMenuSeparator className="bg-white/10" />
+                                {otherEmployees.map(source => {
+                                  const isLinked = sourceIds.includes(source.id);
+                                  return (
+                                    <ContextMenuCheckboxItem
+                                      key={source.id}
+                                      checked={isLinked}
+                                      onSelect={async (e) => {
+                                        e.preventDefault();
+                                        const res = await toggleBoardLink(source.id, emp.id);
+                                        toast.success(
+                                          res.linked
+                                            ? `Cards de "${source.name}" agora aparecem no Kanban de "${emp.name}".`
+                                            : `Vínculo de "${source.name}" → "${emp.name}" removido.`
+                                        );
+                                      }}
+                                      className="text-[12px] font-semibold text-white/85 focus:bg-white/10 focus:text-white rounded-lg cursor-pointer"
+                                    >
+                                      <span className="truncate">{source.name}</span>
+                                    </ContextMenuCheckboxItem>
+                                  );
+                                })}
+                              </ContextMenuSubContent>
+                            </ContextMenuSub>
+
+                            {targetIds.length > 0 && (
+                              <>
+                                <ContextMenuSeparator className="bg-white/10" />
+                                <ContextMenuItem
+                                  onClick={async () => {
+                                    await clearSourceLinks(emp.id);
+                                    toast.info(`Vínculos de envio de "${emp.name}" removidos.`);
+                                  }}
+                                  className="text-[12px] font-semibold text-red-400 focus:bg-red-500/15 focus:text-red-300 rounded-lg px-2.5 py-2 cursor-pointer gap-2"
+                                >
+                                  <Unlink className="w-3.5 h-3.5 flex-shrink-0" />
+                                  <span>Desvincular envios</span>
+                                </ContextMenuItem>
+                              </>
+                            )}
+                          </ContextMenuContent>
+                        </ContextMenu>
                       );
                     })}
                   </div>

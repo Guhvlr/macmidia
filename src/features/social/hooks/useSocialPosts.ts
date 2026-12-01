@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import {
@@ -77,6 +77,7 @@ export function useSocialPosts() {
   const [posts, setPosts] = useState<SocialPost[]>(() => readLocalFallback());
   const [loading, setLoading] = useState(true);
   const [usingFallback, setUsingFallback] = useState(false);
+  const checkBackoffRef = useRef(new Map<string, { attempts: number; nextAt: number }>());
 
   const fetchPosts = useCallback(async () => {
     try {
@@ -198,6 +199,16 @@ export function useSocialPosts() {
     };
     window.addEventListener('macmidia:social-posts-updated', handleLocalUpdate);
 
+    // Agrupa várias mudanças seguidas (ex: oferta de vários dias) em uma única recarga da lista
+    let refetchTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleRefetch = () => {
+      if (refetchTimer) clearTimeout(refetchTimer);
+      refetchTimer = setTimeout(() => {
+        refetchTimer = null;
+        fetchPosts();
+      }, 800);
+    };
+
     const channel = supabase
       .channel('realtime-social-posts')
       .on(
@@ -226,12 +237,13 @@ export function useSocialPosts() {
           ) {
             return;
           }
-          fetchPosts();
+          scheduleRefetch();
         }
       )
       .subscribe();
 
     return () => {
+      if (refetchTimer) clearTimeout(refetchTimer);
       window.removeEventListener('macmidia:social-posts-updated', handleLocalUpdate);
       supabase.removeChannel(channel);
     };
@@ -302,11 +314,45 @@ export function useSocialPosts() {
   // 1) Se algum post "programado" já chegou no horário para movê-lo para "postado"
   // 2) Se algum post recém-enviado ao Post for Me já recebeu o link oficial (permalink) ou erro do Instagram
   useEffect(() => {
+    // Trava: se uma rodada de checagem ainda está em andamento, a próxima não começa por cima
+    let running = false;
+    let disposed = false;
+
+    // Posts que ainda não tiveram resposta definitiva (publicando / rate limit / falha de consulta)
+    // passam a ser checados com intervalo crescente (16s, 32s, 64s... até 5 min), sem nunca desistir.
+    const backoff = checkBackoffRef.current;
+    const MAX_BACKOFF_MS = 5 * 60 * 1000;
+    const shouldSkip = (id: string, now: number) => {
+      const b = backoff.get(id);
+      return Boolean(b && b.nextAt > now);
+    };
+    const markPending = (id: string) => {
+      const attempts = (backoff.get(id)?.attempts || 0) + 1;
+      const delay = Math.min(8_000 * 2 ** attempts, MAX_BACKOFF_MS);
+      backoff.set(id, { attempts, nextAt: Date.now() + delay });
+    };
+    const markResolved = (id: string) => {
+      backoff.delete(id);
+    };
+
     const checkDueAndProcessingPosts = async () => {
+      if (running) return;
+      running = true;
+      try {
+        await runCheck();
+      } catch (err) {
+        console.warn('Aviso na checagem automática de posts:', err);
+      } finally {
+        running = false;
+      }
+    };
+
+    const runCheck = async () => {
       const now = Date.now();
       const currentPosts = readLocalFallback();
 
       for (const p of currentPosts) {
+        if (disposed) return;
         const isDueScheduled =
           p.status === 'programado' &&
           p.scheduledAt &&
@@ -328,28 +374,35 @@ export function useSocialPosts() {
 
         if (isDueScheduled) {
           if (p.providerPostId) {
+            if (shouldSkip(p.id, now)) continue;
             const check = await socialProvider.checkPostStatus(p.providerPostId);
             if (check.ok && check.data) {
               if (check.data.status === 'erro') {
                 const msg = (check.data.errorMessage || '').toLowerCase();
                 // Limite de taxa na checagem não invalida um post que está sendo processado
                 if (msg.includes('rate limit')) {
+                  markPending(p.id);
                   continue;
                 }
+                markResolved(p.id);
                 await updatePost(p.id, {
                   status: 'erro',
                   errorMessage: check.data.errorMessage || 'Falha ao publicar no Instagram.',
                 });
                 toast.error(`Erro ao publicar "${p.title}": ${check.data.errorMessage}`);
               } else if (check.data.status === 'postado') {
+                markResolved(p.id);
                 await updatePost(p.id, {
                   status: 'postado',
                   publishedAt: new Date().toISOString(),
                   permalink: check.data.permalink,
                   errorMessage: check.data.warning,
                 });
-                toast.success(`Horário atingido! "${p.title}" foi publicado no Instagram!`);
+              } else {
+                markPending(p.id);
               }
+            } else {
+              markPending(p.id);
             }
           } else {
             const nowIso = new Date().toISOString();
@@ -357,17 +410,19 @@ export function useSocialPosts() {
               status: 'postado',
               publishedAt: nowIso,
             });
-            toast.success(`Horário atingido! "${p.title}" foi movido para Postado.`);
           }
         } else if (isRecentlyPublishedWithoutPermalink && p.providerPostId) {
+          if (shouldSkip(p.id, now)) continue;
           const check = await socialProvider.checkPostStatus(p.providerPostId);
           if (check.ok && check.data) {
             if (check.data.status === 'erro') {
               const msg = (check.data.errorMessage || '').toLowerCase();
               // Se foi apenas rate limit na consulta do link, NÃO rebaixa um post já publicado para erro
               if (msg.includes('rate limit')) {
+                markPending(p.id);
                 continue;
               }
+              markResolved(p.id);
               await updatePost(p.id, {
                 status: 'erro',
                 errorMessage:
@@ -377,17 +432,25 @@ export function useSocialPosts() {
                 `O Instagram retornou erro em "${p.title}": ${check.data.errorMessage}`
               );
             } else if (check.data.permalink) {
+              markResolved(p.id);
               await updatePost(p.id, {
                 permalink: check.data.permalink,
               });
+            } else {
+              markPending(p.id);
             }
+          } else {
+            markPending(p.id);
           }
         }
       }
     };
 
     const timer = setInterval(checkDueAndProcessingPosts, 8_000);
-    return () => clearInterval(timer);
+    return () => {
+      disposed = true;
+      clearInterval(timer);
+    };
   }, [updatePost]);
 
   const createPost = useCallback(
@@ -696,8 +759,8 @@ export function useSocialPosts() {
         for (let i = 0; i < jobs.length; i++) {
           const job = jobs[i];
           if (i > 0) {
-            // Pausa de 1s entre formatos diferentes (ex: Feed e Stories) para evitar colisão de rate limit na Meta
-            await new Promise(r => setTimeout(r, 1000));
+            // Pausa de 3s entre formatos diferentes (ex: Feed e Stories) para evitar colisão de rate limit na Meta
+            await new Promise(r => setTimeout(r, 3000));
           }
           try {
             const jobRes = await socialProvider.publishDirect({

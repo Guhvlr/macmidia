@@ -1,4 +1,5 @@
 import { supabase } from '@/integrations/supabase/client';
+import { isVideoUrl } from '../types';
 
 /**
  * Adaptador do provedor de postagem (Post for Me).
@@ -18,6 +19,7 @@ const LOCAL_API_KEY_STORAGE = 'macmidia_postforme_api_key';
 export interface PostForMeAccount {
   id: string;
   platform: string;
+  provider?: string;
   username?: string;
   name?: string;
   user_id?: string;
@@ -42,26 +44,55 @@ function normalizeStr(val?: string): string {
     .toLowerCase();
 }
 
+// Cache em memória da chave para não consultar a tabela `settings` a cada requisição
+// (cada checagem de post fazia várias consultas repetidas ao Supabase).
+const API_KEY_CACHE_TTL_MS = 60_000;
+let apiKeyCache: { value: string | null; at: number } | null = null;
+let apiKeyInFlight: Promise<string | null> | null = null;
+
+// Cache em memória da lista de contas conectadas (usado apenas quando algum cliente
+// ainda não tem o ID `spc_...` / `sa_...` salvo e precisa resolver pelo @username).
+const ACCOUNTS_CACHE_TTL_MS = 5 * 60_000;
+let accountsCache: { accounts: PostForMeAccount[]; at: number } | null = null;
+
 export async function getStoredPostForMeApiKey(): Promise<string | null> {
-  const localKey = localStorage.getItem(LOCAL_API_KEY_STORAGE);
-  try {
-    const { data } = await supabase
-      .from('settings')
-      .select('value')
-      .eq('key', 'postforme_api_key')
-      .maybeSingle();
-    if (data?.value && data.value.trim()) {
-      localStorage.setItem(LOCAL_API_KEY_STORAGE, data.value.trim());
-      return data.value.trim();
-    }
-  } catch {
-    // ignore
+  if (apiKeyCache && Date.now() - apiKeyCache.at < API_KEY_CACHE_TTL_MS && apiKeyCache.value) {
+    return apiKeyCache.value;
   }
-  return localKey && localKey.trim() ? localKey.trim() : null;
+  if (apiKeyInFlight) return apiKeyInFlight;
+
+  apiKeyInFlight = (async () => {
+    const localKey = localStorage.getItem(LOCAL_API_KEY_STORAGE);
+    let result: string | null = localKey && localKey.trim() ? localKey.trim() : null;
+    try {
+      const { data } = await supabase
+        .from('settings')
+        .select('value')
+        .eq('key', 'postforme_api_key')
+        .maybeSingle();
+      if (data?.value && data.value.trim()) {
+        localStorage.setItem(LOCAL_API_KEY_STORAGE, data.value.trim());
+        result = data.value.trim();
+      }
+    } catch {
+      // ignore
+    }
+    apiKeyCache = { value: result, at: Date.now() };
+    return result;
+  })();
+
+  try {
+    return await apiKeyInFlight;
+  } finally {
+    apiKeyInFlight = null;
+  }
 }
 
 export async function savePostForMeApiKey(apiKey: string): Promise<boolean> {
   const clean = apiKey.trim();
+  // A nova chave passa a valer imediatamente neste navegador
+  apiKeyCache = { value: clean || null, at: Date.now() };
+  accountsCache = null;
   if (clean) {
     localStorage.setItem(LOCAL_API_KEY_STORAGE, clean);
   } else {
@@ -569,124 +600,172 @@ async function call<T = Record<string, unknown>>(
         ? targetNetworks
         : ['instagram' as const];
 
-    const listRes = await fetchAllConnectedAccounts(
-      instagramUsername || facebookPageName || socialAccountId
-    );
-    if (!listRes.ok) {
-      return {
-        ok: false,
-        message:
-          listRes.message ||
-          'Não foi possível consultar suas contas no Post for Me. Verifique sua Chave de API.',
-      };
-    }
+    const isValidProviderId = (id?: string) => {
+      const clean = (id || '').trim();
+      return clean.startsWith('spc_') || clean.startsWith('sa_');
+    };
 
-    const accounts = listRes.accounts;
-    const targetAccountIds: string[] = [];
+    const needsIgLookup = networks.includes('instagram') && !isValidProviderId(socialAccountId);
+    const needsFbLookup = networks.includes('facebook') && !isValidProviderId(facebookAccountId);
 
-    // 1. Resolve Instagram se selecionado
-    if (networks.includes('instagram')) {
-      let resolvedIgId = (socialAccountId || '').trim();
-      let validIg = resolvedIgId.startsWith('spc_') || resolvedIgId.startsWith('sa_');
-
-      const igAccounts = accounts.filter(a =>
-        String(a.platform || (a as any).provider || '')
-          .toLowerCase()
-          .includes('instagram')
-      );
-
-      const cleanHandle = normalizeStr(instagramUsername);
-      const cleanId = normalizeStr(resolvedIgId);
-
-      const matchedIg = igAccounts.find(a => {
-        const aId = normalizeStr(a.id);
-        const aUserId = normalizeStr(a.user_id);
-        const aUsername = normalizeStr(a.username);
-        const aName = normalizeStr(a.name);
-        return (
-          (cleanId && (aId === cleanId || aUserId === cleanId || aUsername === cleanId)) ||
-          (cleanHandle &&
-            (aUsername === cleanHandle ||
-              aName === cleanHandle ||
-              aUserId === cleanHandle ||
-              aUsername.includes(cleanHandle) ||
-              cleanHandle.includes(aUsername)))
-        );
-      });
-
-      if (matchedIg?.id) {
-        resolvedIgId = matchedIg.id;
-        validIg = true;
+    const loadConnectedAccounts = async (forceRefresh = false): Promise<{
+      ok: boolean;
+      accounts: PostForMeAccount[];
+      message?: string;
+    }> => {
+      if (!forceRefresh && accountsCache && Date.now() - accountsCache.at < ACCOUNTS_CACHE_TTL_MS) {
+        return { ok: true, accounts: accountsCache.accounts };
       }
-
-      if (validIg && resolvedIgId) {
-        targetAccountIds.push(resolvedIgId);
-      } else if (networks.length === 1) {
-        const sampleNames = igAccounts
-          .slice(0, 5)
-          .map(a => `@${a.username || a.name}`)
-          .join(', ');
+      const listRes = await fetchAllConnectedAccounts(
+        instagramUsername || facebookPageName || socialAccountId
+      );
+      if (!listRes.ok) {
         return {
           ok: false,
-          message: `Não encontramos a conta do Instagram "${instagramUsername || socialAccountId || ''}" no Post for Me.${
-            sampleNames ? ` Contas disponíveis: ${sampleNames}` : ''
-          }`,
+          accounts: [],
+          message:
+            listRes.message ||
+            'Não foi possível consultar suas contas no Post for Me. Verifique sua Chave de API.',
         };
       }
-    }
+      accountsCache = { accounts: listRes.accounts, at: Date.now() };
+      return { ok: true, accounts: listRes.accounts };
+    };
 
-    // 2. Resolve Facebook se selecionado
-    if (networks.includes('facebook')) {
-      let resolvedFbId = (facebookAccountId || '').trim();
-      let validFb = resolvedFbId.startsWith('spc_') || resolvedFbId.startsWith('sa_');
+    const resolveTargetAccountIds = (
+      accountPool: PostForMeAccount[],
+      allowSavedIdFallback: boolean
+    ): { ok: boolean; ids: string[]; message?: string } => {
+      const ids: string[] = [];
 
-      const fbAccounts = accounts.filter(a =>
-        String(a.platform || (a as any).provider || '')
-          .toLowerCase()
-          .includes('facebook')
-      );
+      // 1. Resolve Instagram se selecionado
+      if (networks.includes('instagram')) {
+        let resolvedIgId = (socialAccountId || '').trim();
+        let validIg = allowSavedIdFallback && isValidProviderId(resolvedIgId);
 
-      const cleanFbName = normalizeStr(facebookPageName);
-      const cleanFbId = normalizeStr(resolvedFbId);
-
-      const matchedFb = fbAccounts.find(a => {
-        const aId = normalizeStr(a.id);
-        const aUserId = normalizeStr(a.user_id);
-        const aUsername = normalizeStr(a.username);
-        const aName = normalizeStr(a.name);
-        return (
-          (cleanFbId && (aId === cleanFbId || aUserId === cleanFbId || aUsername === cleanFbId)) ||
-          (cleanFbName &&
-            (aUsername === cleanFbName ||
-              aName === cleanFbName ||
-              aUsername.includes(cleanFbName) ||
-              aName.includes(cleanFbName) ||
-              cleanFbName.includes(aUsername)))
+        const igAccounts = accountPool.filter(a =>
+          String(a.platform || (a as any).provider || '')
+            .toLowerCase()
+            .includes('instagram')
         );
-      });
 
-      if (matchedFb?.id) {
-        resolvedFbId = matchedFb.id;
-        validFb = true;
+        const cleanHandle = normalizeStr(instagramUsername);
+        const cleanId = normalizeStr(resolvedIgId);
+
+        const matchedIg = igAccounts.find(a => {
+          const aId = normalizeStr(a.id);
+          const aUserId = normalizeStr(a.user_id);
+          const aUsername = normalizeStr(a.username);
+          const aName = normalizeStr(a.name);
+          return (
+            (cleanId && (aId === cleanId || aUserId === cleanId || aUsername === cleanId)) ||
+            (cleanHandle &&
+              (aUsername === cleanHandle ||
+                aName === cleanHandle ||
+                aUserId === cleanHandle ||
+                aUsername.includes(cleanHandle) ||
+                cleanHandle.includes(aUsername)))
+          );
+        });
+
+        if (matchedIg?.id) {
+          resolvedIgId = matchedIg.id;
+          validIg = true;
+        }
+
+        if (validIg && resolvedIgId) {
+          ids.push(resolvedIgId);
+        } else if (networks.length === 1) {
+          const sampleNames = igAccounts
+            .slice(0, 5)
+            .map(a => `@${a.username || a.name}`)
+            .join(', ');
+          return {
+            ok: false,
+            ids: [],
+            message: `Não encontramos a conta do Instagram "${instagramUsername || socialAccountId || ''}" no Post for Me.${
+              sampleNames ? ` Contas disponíveis: ${sampleNames}` : ''
+            }`,
+          };
+        }
       }
 
-      if (validFb && resolvedFbId && !targetAccountIds.includes(resolvedFbId)) {
-        targetAccountIds.push(resolvedFbId);
-      } else if (networks.length === 1) {
+      // 2. Resolve Facebook se selecionado
+      if (networks.includes('facebook')) {
+        let resolvedFbId = (facebookAccountId || '').trim();
+        let validFb = allowSavedIdFallback && isValidProviderId(resolvedFbId);
+
+        const fbAccounts = accountPool.filter(a =>
+          String(a.platform || (a as any).provider || '')
+            .toLowerCase()
+            .includes('facebook')
+        );
+
+        const cleanFbName = normalizeStr(facebookPageName);
+        const cleanFbId = normalizeStr(resolvedFbId);
+
+        const matchedFb = fbAccounts.find(a => {
+          const aId = normalizeStr(a.id);
+          const aUserId = normalizeStr(a.user_id);
+          const aUsername = normalizeStr(a.username);
+          const aName = normalizeStr(a.name);
+          return (
+            (cleanFbId && (aId === cleanFbId || aUserId === cleanFbId || aUsername === cleanFbId)) ||
+            (cleanFbName &&
+              (aUsername === cleanFbName ||
+                aName === cleanFbName ||
+                aUsername.includes(cleanFbName) ||
+                aName.includes(cleanFbName) ||
+                cleanFbName.includes(aUsername)))
+          );
+        });
+
+        if (matchedFb?.id) {
+          resolvedFbId = matchedFb.id;
+          validFb = true;
+        }
+
+        if (validFb && resolvedFbId && !ids.includes(resolvedFbId)) {
+          ids.push(resolvedFbId);
+        } else if (networks.length === 1) {
+          return {
+            ok: false,
+            ids: [],
+            message: `Não encontramos a página do Facebook "${facebookPageName || facebookAccountId || ''}" no Post for Me. Selecione a página do Facebook na aba do cliente em Contas Instagram.`,
+          };
+        }
+      }
+
+      if (ids.length === 0) {
         return {
           ok: false,
-          message: `Não encontramos a página do Facebook "${facebookPageName || facebookAccountId || ''}" no Post for Me. Selecione a página do Facebook na aba do cliente em Contas Instagram.`,
+          ids: [],
+          message:
+            'Nenhuma conta válida de Instagram ou Facebook foi encontrada para enviar esta postagem.',
         };
       }
+
+      return { ok: true, ids };
+    };
+
+    // Só lista contas no Post for Me se faltar algum ID válido salvo no cliente.
+    // Quando o cliente já tem o ID vinculado no banco, pula as requisições extras.
+    let didAccountLookup = false;
+    let accounts: PostForMeAccount[] = [];
+    if (needsIgLookup || needsFbLookup) {
+      didAccountLookup = true;
+      const listRes = await loadConnectedAccounts();
+      if (!listRes.ok) {
+        return { ok: false, message: listRes.message };
+      }
+      accounts = listRes.accounts;
     }
 
-    if (targetAccountIds.length === 0) {
-      return {
-        ok: false,
-        message:
-          'Nenhuma conta válida de Instagram ou Facebook foi encontrada para enviar esta postagem.',
-      };
+    const initialResolve = resolveTargetAccountIds(accounts, true);
+    if (!initialResolve.ok) {
+      return { ok: false, message: initialResolve.message };
     }
+    let targetAccountIds = initialResolve.ids;
 
     const publicMediaUrls = await ensurePublicMediaUrls(media || [], placement);
     if (publicMediaUrls.length === 0) {
@@ -769,8 +848,39 @@ async function call<T = Record<string, unknown>>(
       body: JSON.stringify(body),
     });
 
+    // Fallback automático: se pulamos a listagem usando o ID salvo no banco e o Post for Me
+    // recusou por ID antigo/desatualizado ("invalid social accounts / not owned by user"),
+    // busca a lista de contas (com cache), resolve o ID atual pelo @username e reenvia na hora.
+    const isInvalidAccountErr =
+      !res.ok &&
+      /invalid social account|not owned by user/i.test(res.message || '');
+    if (isInvalidAccountErr && !didAccountLookup) {
+      const listRes = await loadConnectedAccounts();
+      if (listRes.ok && listRes.accounts.length > 0) {
+        const retryResolve = resolveTargetAccountIds(listRes.accounts, false);
+        if (retryResolve.ok) {
+          const sameIds =
+            retryResolve.ids.length === targetAccountIds.length &&
+            retryResolve.ids.every((id, idx) => id === targetAccountIds[idx]);
+          if (!sameIds) {
+            targetAccountIds = retryResolve.ids;
+            body.social_accounts = targetAccountIds;
+            res = await directPostForMeRequest<{ id?: string; status?: string }>('/social-posts', {
+              method: 'POST',
+              body: JSON.stringify(body),
+            });
+          }
+        }
+      }
+    }
+
     // Se o Post for Me fez `.trim()` no espaço simples e pediu caption, reenvia com caractere invisível Zero-Width Space
-    if (!res.ok && res.status === 400 && safeCaption === ' ') {
+    if (
+      !res.ok &&
+      res.status === 400 &&
+      safeCaption === ' ' &&
+      !/invalid social account|not owned by user/i.test(res.message || '')
+    ) {
       body.caption = '\u200B';
       res = await directPostForMeRequest<{ id?: string; status?: string }>('/social-posts', {
         method: 'POST',

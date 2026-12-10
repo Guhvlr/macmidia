@@ -72,6 +72,7 @@ const Vault = () => {
   });
   const [contractForm, setContractForm] = useState<ClientContract>(() => normalizeContract(null));
   const [isSavingContract, setIsSavingContract] = useState(false);
+  const [isSavingInfo, setIsSavingInfo] = useState(false);
 
   // Keep selectedClient synchronized with calendarClients updates
   useEffect(() => {
@@ -108,52 +109,61 @@ const Vault = () => {
     toast.success('Copiado para a área de transferência!');
   };
 
-  const saveContract = async (partial: Partial<ClientContract>): Promise<boolean> => {
-    if (!selectedClient) return false;
-    // Mescla com o que já está salvo para a aba Informações não apagar o contrato (e vice-versa)
-    const base = normalizeContract(selectedClient.contract);
-    const next: ClientContract = { ...base, ...partial, updatedAt: new Date().toISOString() };
-    try {
-      await updateCalendarClient(selectedClient.id, { contract: next });
-      return true;
-    } catch (err: any) {
-      if (err?.message === 'CONTRACT_COLUMN_MISSING') {
-        toast.error(CONTRACT_MISSING_MSG, { duration: 12000 });
-      } else {
-        toast.error('Erro ao salvar os dados do contrato.');
-      }
-      return false;
+  const showSaveError = (err: any, fallbackMsg: string) => {
+    if (err?.message === 'CONTRACT_COLUMN_MISSING') {
+      toast.error(CONTRACT_MISSING_MSG, { duration: 12000 });
+    } else if (err?.message === 'CLIENT_UPDATE_NOT_PERSISTED') {
+      toast.error('O banco não permitiu salvar este cliente. Faça login novamente e tente de novo.', { duration: 8000 });
+    } else {
+      toast.error(fallbackMsg);
     }
   };
 
   const handleSaveContract = async () => {
+    if (!selectedClient || isSavingContract) return;
     setIsSavingContract(true);
-    const ok = await saveContract({ level: contractForm.level, services: contractForm.services });
-    setIsSavingContract(false);
-    if (ok) toast.success('Contrato do cliente salvo com sucesso!');
+    try {
+      // Salva o contractForm completo (nível + serviços + dados extras) sem apagar nenhuma aba
+      const next: ClientContract = {
+        ...normalizeContract(contractForm),
+        updatedAt: new Date().toISOString(),
+      };
+      await updateCalendarClient(selectedClient.id, { contract: next });
+      setContractForm(next);
+      toast.success('Contrato do cliente salvo com sucesso!');
+    } catch (err: any) {
+      showSaveError(err, 'Erro ao salvar os dados do contrato.');
+    } finally {
+      setIsSavingContract(false);
+    }
   };
 
   const handleSaveClientInfo = async () => {
-    if (!selectedClient) return;
-    
-    // Filter out empty phones
+    if (!selectedClient || isSavingInfo) return;
+
     const cleanedPhones = clientForm.phones.filter(p => p.trim() !== '');
-    
+    const nextContract: ClientContract = {
+      ...normalizeContract(contractForm),
+      updatedAt: new Date().toISOString(),
+    };
+
+    setIsSavingInfo(true);
     try {
-      await updateCalendarClient(selectedClient.id, { 
+      // Um único UPDATE atômico com informações + dados extras + contrato (evita corrida com Realtime)
+      await updateCalendarClient(selectedClient.id, {
         email: clientForm.email,
         phones: cleanedPhones,
         address: clientForm.address,
-        notes: clientForm.notes
+        notes: clientForm.notes,
+        contract: nextContract,
       });
-    } catch {
-      toast.error('Erro ao salvar o dossiê do cliente.');
-      return;
+      setContractForm(nextContract);
+      toast.success('Dossiê do cliente atualizado com sucesso!');
+    } catch (err: any) {
+      showSaveError(err, 'Erro ao salvar o dossiê do cliente.');
+    } finally {
+      setIsSavingInfo(false);
     }
-
-    // Dados extras (Grupos de WhatsApp, Cartão da Loja, etc.) ficam junto do contrato
-    const ok = await saveContract({ info: contractForm.info });
-    if (ok) toast.success('Dossiê do cliente atualizado com sucesso!');
   };
 
   const handlePhoneChange = (index: number, value: string) => {
@@ -479,8 +489,10 @@ const Vault = () => {
                       <div className="fixed bottom-10 left-1/2 -translate-x-1/2 z-50">
                         <Button 
                           onClick={handleSaveClientInfo}
+                          disabled={isSavingInfo}
                           className="h-14 px-10 btn-primary-glow text-white font-black uppercase text-xs tracking-[0.2em] rounded-full shadow-[0_15px_30px_-5px_rgba(239,68,68,0.4)] hover:scale-105 transition-all"
                         >
+                          {isSavingInfo ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}
                           Salvar Dossiê do Cliente
                         </Button>
                       </div>

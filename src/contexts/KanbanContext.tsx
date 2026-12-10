@@ -194,6 +194,19 @@ function writeClientIgCache(
   }
 }
 
+function parseContractData(raw: unknown): CalendarClient['contract'] {
+  if (!raw) return undefined;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return typeof raw === 'object' ? (raw as CalendarClient['contract']) : undefined;
+}
+
 function mapCalendarClient(row: any): CalendarClient {
   const cached = readClientIgCache()[row.id] || {};
   // Se o navegador antigo tinha vínculo salvo localmente antes de rodar o SQL,
@@ -228,7 +241,7 @@ function mapCalendarClient(row: any): CalendarClient {
     facebookPageName: row.facebook_page_name ?? cached.facebookPageName ?? undefined,
     postformeFacebookAccountId: row.postforme_facebook_account_id ?? cached.postformeFacebookAccountId ?? undefined,
     defaultPostTime: row.default_post_time ?? cached.defaultPostTime ?? undefined,
-    contract: row.contract_data && typeof row.contract_data === 'object' ? row.contract_data : undefined,
+    contract: parseContractData(row.contract_data),
   };
 }
 
@@ -541,7 +554,23 @@ export function KanbanProvider({ children }: { children: ReactNode }) {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'calendar_clients' }, (payload) => {
         if (payload.eventType === 'UPDATE' && payload.new) {
           const row = payload.new as any;
-          setCalendarClients(prev => prev.map(c => c.id === row.id ? mapCalendarClient(row) : c));
+          setCalendarClients(prev =>
+            prev.map(c => {
+              if (c.id !== row.id) return c;
+              const mapped = mapCalendarClient(row);
+              return {
+                ...c,
+                ...mapped,
+                // Colunas grandes (TOAST no Postgres, como logo_url em base64) costumam vir
+                // vazias/ausentes no evento Realtime quando não foram alteradas no UPDATE.
+                logoUrl: mapped.logoUrl || c.logoUrl,
+                contract: row.contract_data !== undefined ? mapped.contract : c.contract,
+                notes: row.notes !== undefined ? mapped.notes : c.notes,
+                address: row.address !== undefined ? mapped.address : c.address,
+                phones: Array.isArray(row.phones) ? mapped.phones : c.phones,
+              };
+            })
+          );
         } else if (payload.eventType === 'INSERT' && payload.new) {
           const row = payload.new as any;
           setCalendarClients(prev => prev.some(c => c.id === row.id) ? prev : [...prev, mapCalendarClient(row)]);
@@ -1278,15 +1307,28 @@ export function KanbanProvider({ children }: { children: ReactNode }) {
       });
     }
 
-    // Atualização otimista local imediata
-    setCalendarClients(prev => prev.map(c => c.id === id ? { ...c, ...updates } : c));
+    // Guarda snapshot para rollback se falhar no banco
+    let previousClient: CalendarClient | undefined;
+    setCalendarClients(prev => {
+      previousClient = prev.find(c => c.id === id);
+      return prev.map(c => (c.id === id ? { ...c, ...updates } : c));
+    });
 
     if (Object.keys(db).length === 0) return;
-    const { error } = await supabase.from('calendar_clients').update(db).eq('id', id);
+    const { data, error } = await supabase
+      .from('calendar_clients')
+      .update(db)
+      .eq('id', id)
+      .select('*')
+      .maybeSingle();
+
     if (error) {
       const errMsg = String(error.message || '').toLowerCase();
-      // Coluna do contrato ainda não criada no banco: avisa claramente (não salva silenciosamente)
+      // Coluna do contrato ainda não criada no banco: desfaz otimismo e avisa claramente
       if (errMsg.includes('contract_data')) {
+        if (previousClient) {
+          setCalendarClients(prev => prev.map(c => (c.id === id ? previousClient! : c)));
+        }
         console.error('Coluna contract_data não existe em calendar_clients:', error);
         throw new Error('CONTRACT_COLUMN_MISSING');
       }
@@ -1306,13 +1348,55 @@ export function KanbanProvider({ children }: { children: ReactNode }) {
         delete fallbackDb.postforme_facebook_account_id;
         delete fallbackDb.default_post_time;
         if (Object.keys(fallbackDb).length > 0) {
-          await supabase.from('calendar_clients').update(fallbackDb).eq('id', id);
+          const { data: fbData, error: fbErr } = await supabase
+            .from('calendar_clients')
+            .update(fallbackDb)
+            .eq('id', id)
+            .select('*')
+            .maybeSingle();
+          if (fbErr) {
+            if (previousClient) {
+              setCalendarClients(prev => prev.map(c => (c.id === id ? previousClient! : c)));
+            }
+            throw fbErr;
+          }
+          if (fbData) {
+            const mapped = mapCalendarClient(fbData);
+            setCalendarClients(prev =>
+              prev.map(c => (c.id === id ? { ...c, ...mapped, logoUrl: 'logoUrl' in updates ? mapped.logoUrl : (mapped.logoUrl || c.logoUrl) } : c))
+            );
+          }
         }
         return;
+      }
+      if (previousClient) {
+        setCalendarClients(prev => prev.map(c => (c.id === id ? previousClient! : c)));
       }
       console.error('Erro ao atualizar cliente:', error);
       throw error;
     }
+
+    // Se o UPDATE retornou sem erro mas 0 linhas foram gravadas (ex: RLS / sessão), não finge sucesso
+    if (!data) {
+      if (previousClient) {
+        setCalendarClients(prev => prev.map(c => (c.id === id ? previousClient! : c)));
+      }
+      console.error('UPDATE em calendar_clients não retornou linha atualizada (possível bloqueio de RLS ou sessão expirada).');
+      throw new Error('CLIENT_UPDATE_NOT_PERSISTED');
+    }
+
+    const mapped = mapCalendarClient(data);
+    setCalendarClients(prev =>
+      prev.map(c =>
+        c.id === id
+          ? {
+              ...c,
+              ...mapped,
+              logoUrl: 'logoUrl' in updates ? mapped.logoUrl : (mapped.logoUrl || c.logoUrl),
+            }
+          : c
+      )
+    );
   }, []);
   const deleteCalendarClient = useCallback(async (id: string) => {
     await supabase.from('calendar_clients').delete().eq('id', id);

@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useApp } from '@/contexts/useApp';
-import { ArrowLeft, Plus, Eye, EyeOff, Trash2, Copy, Shield, Globe, User, Loader2, ImageIcon, Search, Phone, Mail, MapPin, FileText, ExternalLink, Settings2, Lock, X, RefreshCw, Instagram } from 'lucide-react';
+import { ArrowLeft, Plus, Eye, EyeOff, Trash2, Copy, Shield, Globe, User, Loader2, ImageIcon, Search, Phone, Mail, MapPin, FileText, ExternalLink, Settings2, Lock, X, RefreshCw, Instagram, ScrollText, Crown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -11,8 +11,19 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { toast } from 'sonner';
 import defaultBanner from '@/assets/banner-mac-midia.png';
 import defaultLogo from '@/assets/logo-mac-midia.png';
-import { CalendarClient, Credential } from '@/contexts/app-types';
+import { CalendarClient, ClientContract, ClientLevel, Credential } from '@/contexts/app-types';
 import { ClientInstagramSection } from '@/features/social/components/ClientInstagramSection';
+import { ClientContractTab, ClientInfoExtrasSection } from '@/features/vault/components/ClientContractSections';
+import { normalizeContract } from '@/features/vault/utils/clientContract';
+
+const LEVEL_BADGE_STYLES: Record<ClientLevel, { label: string; cls: string }> = {
+  ouro: { label: 'Ouro', cls: 'bg-yellow-500/15 text-yellow-300 border-yellow-400/40' },
+  prata: { label: 'Prata', cls: 'bg-slate-300/15 text-slate-200 border-slate-300/40' },
+  bronze: { label: 'Bronze', cls: 'bg-orange-500/15 text-orange-300 border-orange-400/40' },
+};
+
+const CONTRACT_MISSING_MSG =
+  'Falta criar a coluna do contrato no banco. Rode no SQL Editor do Supabase: ALTER TABLE public.calendar_clients ADD COLUMN IF NOT EXISTS contract_data JSONB;';
 
 const Vault = () => {
   const navigate = useNavigate();
@@ -59,6 +70,8 @@ const Vault = () => {
     address: '',
     notes: ''
   });
+  const [contractForm, setContractForm] = useState<ClientContract>(() => normalizeContract(null));
+  const [isSavingContract, setIsSavingContract] = useState(false);
 
   // Keep selectedClient synchronized with calendarClients updates
   useEffect(() => {
@@ -78,6 +91,7 @@ const Vault = () => {
         address: selectedClient.address || '',
         notes: selectedClient.notes || ''
       });
+      setContractForm(normalizeContract(selectedClient.contract));
     }
   }, [selectedClient?.id]);
 
@@ -94,6 +108,31 @@ const Vault = () => {
     toast.success('Copiado para a área de transferência!');
   };
 
+  const saveContract = async (partial: Partial<ClientContract>): Promise<boolean> => {
+    if (!selectedClient) return false;
+    // Mescla com o que já está salvo para a aba Informações não apagar o contrato (e vice-versa)
+    const base = normalizeContract(selectedClient.contract);
+    const next: ClientContract = { ...base, ...partial, updatedAt: new Date().toISOString() };
+    try {
+      await updateCalendarClient(selectedClient.id, { contract: next });
+      return true;
+    } catch (err: any) {
+      if (err?.message === 'CONTRACT_COLUMN_MISSING') {
+        toast.error(CONTRACT_MISSING_MSG, { duration: 12000 });
+      } else {
+        toast.error('Erro ao salvar os dados do contrato.');
+      }
+      return false;
+    }
+  };
+
+  const handleSaveContract = async () => {
+    setIsSavingContract(true);
+    const ok = await saveContract({ level: contractForm.level, services: contractForm.services });
+    setIsSavingContract(false);
+    if (ok) toast.success('Contrato do cliente salvo com sucesso!');
+  };
+
   const handleSaveClientInfo = async () => {
     if (!selectedClient) return;
     
@@ -107,10 +146,14 @@ const Vault = () => {
         address: clientForm.address,
         notes: clientForm.notes
       });
-      toast.success('Dossiê do cliente atualizado com sucesso!');
     } catch {
       toast.error('Erro ao salvar o dossiê do cliente.');
+      return;
     }
+
+    // Dados extras (Grupos de WhatsApp, Cartão da Loja, etc.) ficam junto do contrato
+    const ok = await saveContract({ info: contractForm.info });
+    if (ok) toast.success('Dossiê do cliente atualizado com sucesso!');
   };
 
   const handlePhoneChange = (index: number, value: string) => {
@@ -255,6 +298,12 @@ const Vault = () => {
                   </div>
                   <h3 className="font-bold text-white text-lg tracking-tight group-hover:text-primary transition-colors">{client.name}</h3>
                   <div className="flex items-center flex-wrap justify-center gap-1.5 mt-2">
+                     {client.contract?.level && LEVEL_BADGE_STYLES[client.contract.level] && (
+                       <span className={`text-[10px] px-2 py-0.5 rounded border font-black uppercase tracking-tight flex items-center gap-1 ${LEVEL_BADGE_STYLES[client.contract.level].cls}`}>
+                         <Crown className="w-2.5 h-2.5" />
+                         {LEVEL_BADGE_STYLES[client.contract.level].label}
+                       </span>
+                     )}
                      <span className="text-[10px] px-2 py-0.5 rounded bg-white/5 text-white/40 font-bold uppercase tracking-tighter">
                        {client.phones && client.phones.length > 0 ? '✓ Contato' : 'Ø Contato'}
                      </span>
@@ -294,7 +343,15 @@ const Vault = () => {
                     {selectedClient.logoUrl ? <img src={selectedClient.logoUrl} className="w-full h-full object-cover" alt="" /> : <span className="font-bold text-lg">{selectedClient.name.substring(0,2)}</span>}
                   </div>
                   <div>
-                    <h2 className="text-2xl font-black tracking-tighter">{selectedClient.name}</h2>
+                    <div className="flex items-center gap-2.5 flex-wrap">
+                      <h2 className="text-2xl font-black tracking-tighter">{selectedClient.name}</h2>
+                      {contractForm.level && LEVEL_BADGE_STYLES[contractForm.level] && (
+                        <span className={`text-[10px] px-2.5 py-0.5 rounded-full border font-black uppercase tracking-widest flex items-center gap-1 ${LEVEL_BADGE_STYLES[contractForm.level].cls}`}>
+                          <Crown className="w-3 h-3" />
+                          {LEVEL_BADGE_STYLES[contractForm.level].label}
+                        </span>
+                      )}
+                    </div>
                     <p className="text-xs text-white/40 uppercase tracking-widest font-bold">Perfil do Cliente</p>
                   </div>
                 </div>
@@ -302,8 +359,8 @@ const Vault = () => {
 
               <div className="flex-1 overflow-hidden">
                 <Tabs defaultValue="info" className="h-full flex flex-col">
-                  <div className="px-6 border-b border-white/5 bg-[#1C1C1E]/50">
-                    <TabsList className="bg-transparent border-none p-0 h-14 gap-8">
+                  <div className="px-6 border-b border-white/5 bg-[#1C1C1E]/50 overflow-x-auto">
+                    <TabsList className="bg-transparent border-none p-0 h-14 gap-6 sm:gap-8">
                       <TabsTrigger value="info" className="data-[state=active]:bg-transparent data-[state=active]:text-primary data-[state=active]:border-b-2 data-[state=active]:border-primary rounded-none h-full px-0 font-bold text-xs uppercase tracking-widest border-b-2 border-transparent transition-all">
                         <User className="w-4 h-4 mr-2" /> Informações
                       </TabsTrigger>
@@ -316,6 +373,9 @@ const Vault = () => {
                       </TabsTrigger>
                       <TabsTrigger value="creds" className="data-[state=active]:bg-transparent data-[state=active]:text-primary data-[state=active]:border-b-2 data-[state=active]:border-primary rounded-none h-full px-0 font-bold text-xs uppercase tracking-widest border-b-2 border-transparent transition-all">
                         <Lock className="w-4 h-4 mr-2" /> Chaves de Acesso ({getClientCredentials(selectedClient.id).length})
+                      </TabsTrigger>
+                      <TabsTrigger value="contrato" className="data-[state=active]:bg-transparent data-[state=active]:text-primary data-[state=active]:border-b-2 data-[state=active]:border-primary rounded-none h-full px-0 font-bold text-xs uppercase tracking-widest border-b-2 border-transparent transition-all">
+                        <ScrollText className="w-4 h-4 mr-2" /> Contrato
                       </TabsTrigger>
                     </TabsList>
                   </div>
@@ -412,6 +472,9 @@ const Vault = () => {
                         />
                       </div>
 
+                      {/* Dados extras do cliente (Sim/Não + Obs) */}
+                      <ClientInfoExtrasSection contract={contractForm} onChange={setContractForm} />
+
                       {/* Floating Save Button */}
                       <div className="fixed bottom-10 left-1/2 -translate-x-1/2 z-50">
                         <Button 
@@ -428,6 +491,21 @@ const Vault = () => {
                         client={selectedClient}
                         onUpdateClient={updateCalendarClient}
                       />
+                    </TabsContent>
+
+                    <TabsContent value="contrato" className="m-0 animate-in fade-in slide-in-from-bottom-2 duration-300 outline-none pb-24">
+                      <ClientContractTab contract={contractForm} onChange={setContractForm} />
+
+                      <div className="fixed bottom-10 left-1/2 -translate-x-1/2 z-50">
+                        <Button
+                          onClick={handleSaveContract}
+                          disabled={isSavingContract}
+                          className="h-14 px-10 btn-primary-glow text-white font-black uppercase text-xs tracking-[0.2em] rounded-full shadow-[0_15px_30px_-5px_rgba(239,68,68,0.4)] hover:scale-105 transition-all"
+                        >
+                          {isSavingContract ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}
+                          Salvar Contrato
+                        </Button>
+                      </div>
                     </TabsContent>
 
                     <TabsContent value="creds" className="m-0 space-y-6 animate-in fade-in slide-in-from-bottom-2 duration-300 outline-none pb-12">

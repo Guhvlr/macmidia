@@ -228,6 +228,7 @@ function mapCalendarClient(row: any): CalendarClient {
     facebookPageName: row.facebook_page_name ?? cached.facebookPageName ?? undefined,
     postformeFacebookAccountId: row.postforme_facebook_account_id ?? cached.postformeFacebookAccountId ?? undefined,
     defaultPostTime: row.default_post_time ?? cached.defaultPostTime ?? undefined,
+    contract: row.contract_data && typeof row.contract_data === 'object' ? row.contract_data : undefined,
   };
 }
 
@@ -1256,6 +1257,7 @@ export function KanbanProvider({ children }: { children: ReactNode }) {
     if ('facebookPageName' in updates) db.facebook_page_name = updates.facebookPageName || null;
     if ('postformeFacebookAccountId' in updates) db.postforme_facebook_account_id = updates.postformeFacebookAccountId || null;
     if ('defaultPostTime' in updates) db.default_post_time = updates.defaultPostTime || null;
+    if ('contract' in updates) db.contract_data = updates.contract ?? null;
 
     if (
       'instagramUsername' in updates ||
@@ -1283,6 +1285,11 @@ export function KanbanProvider({ children }: { children: ReactNode }) {
     const { error } = await supabase.from('calendar_clients').update(db).eq('id', id);
     if (error) {
       const errMsg = String(error.message || '').toLowerCase();
+      // Coluna do contrato ainda não criada no banco: avisa claramente (não salva silenciosamente)
+      if (errMsg.includes('contract_data')) {
+        console.error('Coluna contract_data não existe em calendar_clients:', error);
+        throw new Error('CONTRACT_COLUMN_MISSING');
+      }
       // Se a migration do Instagram/Facebook ainda não foi rodada no banco remoto, salva os demais campos sem erro
       if (
         errMsg.includes('instagram_') ||

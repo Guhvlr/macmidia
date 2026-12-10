@@ -139,6 +139,42 @@ export interface CalendarClient {
   postformeFacebookAccountId?: string;
   /** Horário padrão de postagem deste cliente (ex: "20:00") */
   defaultPostTime?: string;
+  /** Contrato (nível + serviços mensais) e dados extras do cliente (coluna `contract_data`) */
+  contract?: ClientContract;
+}
+
+export type ClientLevel = 'ouro' | 'prata' | 'bronze';
+
+export const CONTRACT_SERVICE_KEYS = ['institucionais', 'ofertas', 'videos', 'tv', 'whatsapp'] as const;
+export type ContractServiceKey = (typeof CONTRACT_SERVICE_KEYS)[number];
+
+export const CLIENT_INFO_KEYS = [
+  'gruposWhatsapp',
+  'cartaoLoja',
+  'entrega',
+  'ecommerce',
+  'encomendaPadaria',
+  'acougue',
+] as const;
+export type ClientInfoKey = (typeof CLIENT_INFO_KEYS)[number];
+
+export interface ContractService {
+  /** true = tem o serviço, false = não tem, null = não respondido */
+  enabled: boolean | null;
+  /** Quantidade por mês (apenas quando enabled = true) */
+  quantity: number | null;
+}
+
+export interface ClientInfoAnswer {
+  value: boolean | null;
+  obs: string;
+}
+
+export interface ClientContract {
+  level: ClientLevel | null;
+  services: Record<ContractServiceKey, ContractService>;
+  info: Record<ClientInfoKey, ClientInfoAnswer>;
+  updatedAt?: string;
 }
 
 export const DEFAULT_COLUMNS = [

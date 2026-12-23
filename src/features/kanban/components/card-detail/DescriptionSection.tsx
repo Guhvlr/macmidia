@@ -1,5 +1,5 @@
 import React, { memo } from "react";
-import { Bot, AlertTriangle, CheckCircle2, Loader2, X, LayoutList } from 'lucide-react';
+import { Bot, AlertTriangle, CheckCircle2, Loader2, X, LayoutList, ChevronDown, ChevronUp } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import type { KanbanCard as KanbanCardType } from '@/contexts/app-types';
@@ -22,111 +22,145 @@ export const DescriptionSection = memo( ({
   handleSaveDescription
 }: DescriptionSectionProps) => {
   const [showOriginal, setShowOriginal] = React.useState(false);
+  const [showAuditDetails, setShowAuditDetails] = React.useState(false);
+
+  const corrections: string[] = Array.isArray(card.aiReport?.corrections)
+    ? card.aiReport.corrections
+    : [];
+  const checklist: any[] = Array.isArray(card.aiReport?.checklist)
+    ? card.aiReport.checklist
+    : [];
+  const failedChecklist = checklist.filter(
+    (c: any) => c?.ok === false || c?.status === '❌' || c?.status === 'error'
+  );
 
   return (
     <div className="pl-10 space-y-10">
-      {/* AI REPORT */}
+      {/* AI REPORT (RESUMIDO E SOMENTE NO TOPO) */}
       {(card.aiStatus === 'analyzing' || card.aiStatus === 'issues_found' || card.aiStatus === 'approved' || card.aiStatus === 'price_mismatch' || card.aiStatus === 'error') && (
-        <div className={`rounded-2xl border p-5 space-y-4 animate-in fade-in slide-in-from-top-2 duration-500 ${
+        <div className={`rounded-2xl border p-4 space-y-3 animate-in fade-in slide-in-from-top-2 duration-300 ${
           card.aiStatus === 'analyzing' ? 'bg-blue-500/5 border-blue-500/20' : 
           card.aiStatus === 'approved' ? 'bg-emerald-500/5 border-emerald-500/20' : 
-          card.aiStatus === 'error' ? 'bg-zinc-800/20 border-white/10' :
+          card.aiStatus === 'error' ? 'bg-red-500/5 border-red-500/20' :
           card.aiStatus === 'price_mismatch' ? 'bg-red-500/5 border-red-500/20' :
           'bg-amber-500/5 border-amber-500/20'
         }`}>
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold flex items-center gap-2 text-white/90">
-              <Bot className={`w-5 h-5 ${card.aiStatus === 'analyzing' ? 'text-blue-400 animate-pulse' : card.aiStatus === 'approved' ? 'text-emerald-400' : 'text-amber-400'}`} />
-              Relatório da IA Auditora
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-black uppercase tracking-wider flex items-center gap-2 text-white/90">
+              <Bot className={`w-4 h-4 ${card.aiStatus === 'analyzing' ? 'text-blue-400 animate-pulse' : card.aiStatus === 'approved' ? 'text-emerald-400' : card.aiStatus === 'error' ? 'text-red-400' : 'text-amber-400'}`} />
+              Auditoria IA
             </h3>
             <div className="flex items-center gap-2">
               {card.aiStatus === 'price_mismatch' && (
-                <div className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-red-500/20 border border-red-500/20 text-red-500 text-[9px] font-black uppercase tracking-widest animate-pulse">
+                <div className="flex items-center gap-1 px-2 py-0.5 rounded bg-red-500/20 border border-red-500/20 text-red-400 text-[9px] font-black uppercase tracking-widest animate-pulse">
                   <AlertTriangle className="w-3 h-3" /> ERRO DE PREÇO
                 </div>
               )}
               <span className={`text-[10px] font-black uppercase tracking-widest px-2 py-0.5 rounded ${
                 card.aiStatus === 'analyzing' ? 'bg-blue-500/20 text-blue-400' : 
                 card.aiStatus === 'approved' ? 'bg-emerald-500/20 text-emerald-400' : 
-                card.aiStatus === 'error' ? 'bg-white/10 text-white/40' :
+                card.aiStatus === 'error' ? 'bg-red-500/20 text-red-400' :
                 card.aiStatus === 'price_mismatch' ? 'bg-red-500/20 text-red-400' :
                 'bg-amber-500/20 text-amber-400'
               }`}>
-                {card.aiStatus === 'analyzing' ? 'Analisando...' : card.aiStatus === 'approved' ? 'Aprovado' : card.aiStatus === 'error' ? 'Erro na IA' : card.aiStatus === 'price_mismatch' ? 'Bloqueado' : 'Pendências'}
+                {card.aiStatus === 'analyzing'
+                  ? 'Analisando...'
+                  : card.aiStatus === 'approved'
+                    ? 'Aprovado'
+                    : card.aiStatus === 'error'
+                      ? 'Erro na IA'
+                      : card.aiStatus === 'price_mismatch'
+                        ? 'Bloqueado'
+                        : corrections.length > 0
+                          ? `${corrections.length} ${corrections.length === 1 ? 'erro' : 'erros'}`
+                          : 'Pendências'}
               </span>
             </div>
           </div>
 
-          {card.aiStatus === 'price_mismatch' && (
-            <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-xl space-y-2">
-              <p className="text-[11px] text-red-400 font-bold flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4" /> CRÍTICO: Divergência de Preços Detectada!
-              </p>
-              <p className="text-[10px] text-red-300/80 leading-relaxed">
-                A IA pode ter alterado os valores originais durante a formatação. Compare a <b>Descrição</b> com a <b>Mensagem Original</b> abaixo para garantir a integridade dos dados.
-              </p>
-            </div>
-          )}
-
-          {card.aiStatus === 'issues_found' && (
-            <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-xl">
-              <p className="text-[11px] text-red-300 font-bold flex items-center gap-2">
-                <X className="w-3.5 h-3.5" /> Atenção: O card foi movido para a coluna de Alteração devido às inconsistências abaixo.
-              </p>
+          {card.aiStatus === 'analyzing' && (
+            <div className="flex items-center gap-2.5 text-xs text-white/50">
+              <Loader2 className="w-3.5 h-3.5 text-blue-400 animate-spin shrink-0" />
+              <span>Conferindo preços, produtos e datas nas artes...</span>
             </div>
           )}
 
           {card.aiStatus === 'approved' && (
-            <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-xl">
-              <p className="text-[11px] text-emerald-400 font-bold flex items-center gap-2">
-                <CheckCircle2 className="w-3.5 h-3.5" /> Tudo certo! A IA conferiu os dados e as imagens estão batendo com o texto.
-              </p>
-            </div>
+            <p className="text-[12px] text-emerald-400 font-semibold flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              Tudo certo — preços, produtos e imagens batem com o pedido.
+            </p>
           )}
 
           {card.aiStatus === 'error' && (
-            <div className="p-3 bg-white/5 border border-white/10 rounded-xl">
-              <p className="text-[11px] text-white/50 font-bold flex items-center gap-2 italic">
-                <AlertTriangle className="w-3.5 h-3.5 text-zinc-500" /> A IA Auditora não conseguiu concluir a análise técnica.
-              </p>
-            </div>
+            <p className="text-[11px] text-red-300/80 leading-relaxed flex items-start gap-2">
+              <AlertTriangle className="w-3.5 h-3.5 text-red-400 mt-0.5 shrink-0" />
+              <span>{card.aiReport?.summary || 'A IA Auditora não conseguiu concluir a análise.'}</span>
+            </p>
           )}
 
-          {card.aiStatus === 'analyzing' ? (
-            <div className="py-4 space-y-3">
-              <div className="flex items-center gap-3">
-                <Loader2 className="w-4 h-4 text-blue-400 animate-spin" />
-                <p className="text-xs text-white/40 italic">A IA está conferindo os preços e imagens com a descrição...</p>
-              </div>
-              <div className="h-1.5 w-full bg-white/5 rounded-full overflow-hidden">
-                <div className="h-full bg-blue-500/40 animate-progress origin-left" style={{ width: '60%' }} />
-              </div>
-            </div>
-          ) : card.aiReport && (
-            <div className="space-y-4">
-              {card.aiReport.report ? (
-                <div className="p-4 rounded-xl bg-black/40 border border-white/5 font-mono text-[12px] leading-relaxed whitespace-pre-wrap text-white/80 overflow-x-auto">
-                  {card.aiReport.report}
+          {(card.aiStatus === 'issues_found' || card.aiStatus === 'price_mismatch') && (
+            <div className="space-y-2">
+              {corrections.length > 0 ? (
+                <div className="space-y-1.5">
+                  {corrections.map((corr: string, idx: number) => (
+                    <div
+                      key={idx}
+                      className="flex items-start gap-2 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/20"
+                    >
+                      <span className="text-[11px] font-black text-amber-400 shrink-0">{idx + 1}.</span>
+                      <p className="text-[12px] text-white/90 leading-snug">{corr}</p>
+                    </div>
+                  ))}
                 </div>
-              ) : (
-                <>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {(card.aiReport.checklist || []).map((check: any, idx: number) => (
-                      <div key={idx} className="flex gap-3 p-3 rounded-xl bg-black/20 border border-white/5 items-start">
-                        <span className="text-sm mt-0.5">{check.status}</span>
-                        <div>
-                          <p className="text-[11px] font-bold text-white/80">{check.item}</p>
-                          <p className="text-[10px] text-white/40 leading-relaxed">{check.observation}</p>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                  {card.aiReport.summary && (
-                    <p className="text-[12px] text-white/60 leading-relaxed italic border-l-2 border-white/10 pl-4 py-1">
-                      "{card.aiReport.summary}"
-                    </p>
+              ) : failedChecklist.length > 0 ? (
+                <div className="space-y-1.5">
+                  {failedChecklist.map((check: any, idx: number) => (
+                    <div key={idx} className="flex items-start gap-2 px-3 py-2 rounded-xl bg-red-500/10 border border-red-500/20">
+                      <X className="w-3.5 h-3.5 text-red-400 mt-0.5 shrink-0" />
+                      <p className="text-[12px] text-white/85 leading-snug">
+                        <strong className="text-red-300">{check.item}:</strong> {check.observacao || check.observation}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              ) : card.aiReport?.summary ? (
+                <p className="text-[12px] text-white/80 leading-snug">{card.aiReport.summary}</p>
+              ) : null}
+
+              {checklist.length > 0 && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setShowAuditDetails(prev => !prev)}
+                    className="text-[10px] font-bold uppercase tracking-wider text-white/40 hover:text-white/75 flex items-center gap-1 pt-1 transition-colors"
+                  >
+                    {showAuditDetails ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                    {showAuditDetails ? 'Ocultar detalhes' : 'Ver conferência completa'}
+                  </button>
+                  {showAuditDetails && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2 mt-2">
+                      {checklist.map((check: any, idx: number) => {
+                        const isOk = check.ok === true || check.status === '✅' || check.status === 'ok';
+                        const obs = check.observacao || check.observation || '';
+                        return (
+                          <div
+                            key={idx}
+                            className={`flex gap-2 p-2.5 rounded-xl border items-start ${
+                              isOk ? 'bg-emerald-500/5 border-emerald-500/15' : 'bg-red-500/10 border-red-500/20'
+                            }`}
+                          >
+                            <span className="text-xs mt-0.5 shrink-0">{isOk ? '✅' : '❌'}</span>
+                            <div className="min-w-0">
+                              <p className={`text-[11px] font-bold ${isOk ? 'text-emerald-300' : 'text-red-300'}`}>{check.item}</p>
+                              {obs && <p className="text-[10px] text-white/60 leading-relaxed mt-0.5 whitespace-pre-wrap">{obs}</p>}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   )}
-                </>
+                </div>
               )}
             </div>
           )}

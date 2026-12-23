@@ -15,7 +15,6 @@ import { TransformWrapper, TransformComponent } from "react-zoom-pan-pinch";
 import { CardHeader } from './card-detail/CardHeader';
 import { MembersSection } from './card-detail/MembersSection';
 import { DescriptionSection } from './card-detail/DescriptionSection';
-import { AIReportSection } from './card-detail/AIReportSection';
 import { ChecklistSection } from './card-detail/ChecklistSection';
 import { AttachmentsSection } from './card-detail/AttachmentsSection';
 import { HistorySection } from './card-detail/HistorySection';
@@ -754,7 +753,7 @@ const CardDetailDialog = ({ card, open, onOpenChange }: Props) => {
                   }}
                 />
 
-                {/* 2. Description */}
+                {/* 2. Description (inclui o relatório resumido da IA no topo) */}
                 <DescriptionSection 
                   card={card}
                   description={description}
@@ -764,10 +763,7 @@ const CardDetailDialog = ({ card, open, onOpenChange }: Props) => {
                   handleSaveDescription={handleSaveDescription}
                 />
 
-                {/* 3. AI Report */}
-                <AIReportSection card={card} />
-
-                {/* 4. Checklist (MOVED UP - HIDDEN IF EMPTY) */}
+                {/* 3. Checklist (MOVED UP - HIDDEN IF EMPTY) */}
                 {checklists.length > 0 && (
                   <div id="checklist-section">
                     <ChecklistSection 
@@ -931,7 +927,6 @@ const CardDetailDialog = ({ card, open, onOpenChange }: Props) => {
                   setIsEditingDesc={setIsEditingDesc}
                   handleSaveDescription={handleSaveDescription}
                 />
-                <AIReportSection card={card} />
                 {checklists.length > 0 && (
                   <div id="checklist-section">
                     <ChecklistSection 

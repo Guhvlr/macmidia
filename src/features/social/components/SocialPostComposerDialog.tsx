@@ -51,7 +51,7 @@ import {
 } from '@/components/ui/select';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
-import { compressImageToBlob } from '@/lib/utils';
+import { compressImage, compressImageToBlob } from '@/lib/utils';
 import type { CalendarClient, KanbanCard } from '@/contexts/app-types';
 import {
   INSTAGRAM_CAPTION_LIMIT,
@@ -172,6 +172,24 @@ export const SocialPostComposerDialog: React.FC<SocialPostComposerDialogProps> =
     { id: string; title: string; badge: string; text: string }[]
   >([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const captionTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const resize = () => {
+      const el = captionTextareaRef.current;
+      if (!el) return;
+      el.style.height = 'auto';
+      el.style.height = `${Math.max(120, el.scrollHeight)}px`;
+    };
+    resize();
+    const rafId = requestAnimationFrame(resize);
+    window.addEventListener('resize', resize);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', resize);
+    };
+  }, [caption, open]);
 
   const linkedKanbanCard = post?.kanbanCardId
     ? kanbanCards.find(c => c.id === post.kanbanCardId) || null
@@ -446,115 +464,213 @@ export const SocialPostComposerDialog: React.FC<SocialPostComposerDialogProps> =
     preferredStyle: 'auto' | 'ofertas' | 'calmo' | 'curto' = 'auto'
   ) => {
     const candidateMedia = feedMedia.length > 0 ? feedMedia : mediaPool;
-    const imagesToRead = candidateMedia.filter(u => !isVideoUrl(u)).slice(0, 3);
-    if (
-      imagesToRead.length === 0 &&
-      candidateMedia.length === 0 &&
-      !linkedKanbanCard?.description &&
-      !caption.trim()
-    ) {
-      toast.warning('Adicione pelo menos 1 arte/mídia ao card para a IA gerar a legenda.');
+    const rawImages = candidateMedia.filter(u => !isVideoUrl(u));
+    // Se for vídeo/Reels mas tiver capa de imagem, usa a capa como referência visual
+    if (rawImages.length === 0 && reelsCoverUrl && !isVideoUrl(reelsCoverUrl)) {
+      rawImages.push(reelsCoverUrl);
+    }
+    const imagesToRead = rawImages.slice(0, 2);
+
+    if (imagesToRead.length === 0 && candidateMedia.length === 0 && !caption.trim()) {
+      toast.warning('Adicione pelo menos 1 arte/imagem ao post para a IA gerar a legenda.');
       return;
     }
 
     setIsGeneratingCaption(true);
     try {
-      const { data: settingsData } = await (supabase as any)
+      // Busca as chaves da Anthropic (prioridade) e OpenAI (fallback) em uma única consulta
+      const { data: settingsRows } = await (supabase as any)
         .from('settings')
-        .select('value')
-        .eq('key', 'openai_api_key')
-        .maybeSingle();
+        .select('key, value')
+        .in('key', ['claude_api_key', 'openai_api_key']);
 
-      const apiKey = settingsData?.value?.trim();
-      if (!apiKey) {
-        toast.error('Chave da OpenAI não encontrada na tabela settings (openai_api_key).');
+      const claudeKey = settingsRows
+        ?.find((r: any) => r.key === 'claude_api_key')
+        ?.value?.trim();
+      const openaiKey = settingsRows
+        ?.find((r: any) => r.key === 'openai_api_key')
+        ?.value?.trim();
+
+      if (!claudeKey && !openaiKey) {
+        toast.error('Nenhuma chave de IA encontrada (claude_api_key ou openai_api_key).');
         return;
       }
 
-      const clientName = selectedClient?.name || title || 'nosso cliente';
-      const clientHandle = selectedClient?.instagramUsername || '';
-      const cardText = linkedKanbanCard?.description || '';
-
-      const systemPrompt = `Você é um copywriter de redes sociais especializado em supermercados, atacarejos e varejo alimentar no Brasil.
-Sua missão é gerar legendas de alto engajamento para Instagram e Facebook para o cliente "${clientName}".
-
-SIGA ESTRITAMENTE ESTE PADRÃO EM TODAS AS OPÇÕES:
-- Comece com o nome da campanha + nome do supermercado (Ex: "Sacolão da Economia no Supermercado Garotão!" ou "Quinta da Carne no Bem Atacarejo!").
-- Use linguagem comercial, direta, natural e animada.
-- Faça 2 ou 3 parágrafos curtos.
-- Deixe uma linha em branco entre os parágrafos.
-- Use poucos emojis, sempre relacionados ao tema, no máximo 2 a 5 na legenda toda.
-- Finalize com uma chamada para ação (CTA).
-- Use no máximo 5 hashtags, todas no final.
-- Não use negrito (proibido asteriscos ** ou qualquer formatação em negrito).
-- Não mencione na legenda os produtos nem os preços que aparecem nas ofertas.
-- Não invente datas, preços, produtos, horários ou regras.
-- Não coloque preço do produto em hipótese alguma.
-- Entregue somente a legenda pronta (sem saudações, introduções ou aspas).
-
-Retorne OBRIGATORIAMENTE um JSON válido com 3 opções que sigam 100% esse padrão:
-{
-  "ofertas": "Legenda seguindo todas as regras acima, com tom comercial mais vibrante e foco em economia e vantagens para a família",
-  "calmo": "Legenda seguindo todas as regras acima, com tom convidativo, acolhedor e focado no dia a dia",
-  "curto": "Legenda seguindo todas as regras acima, com 2 parágrafos bem curtos e objetivos + CTA + hashtags"
-}`;
-
-      const userContent: any[] = [
-        {
-          type: 'text',
-          text: `Cliente / Supermercado: ${clientName} ${clientHandle ? `(${clientHandle})` : ''}
-Título do Card: ${title}
-${cardText ? `Briefing/Observações: ${cardText}\n` : ''}
-PADRÃO OBRIGATÓRIO A SEGUIR:
-- Comece com o nome da campanha + nome do supermercado "${clientName}".
-- Use linguagem comercial, direta, natural e animada.
-- Faça 2 ou 3 parágrafos curtos.
-- Deixe uma linha em branco entre os parágrafos.
-- Use poucos emojis, sempre relacionados ao tema, no máximo 2 a 5 na legenda toda.
-- Finalize com uma chamada para ação.
-- Use no máximo 5 hashtags, todas no final.
-- Não use negrito.
-- Não mencione na legenda os produtos nem os preços que aparecem nas ofertas.
-- Não invente datas, preços, produtos, horários ou regras.
-- NÃO COLOQUE PREÇO DO PRODUTO.
-- Entregue somente a legenda pronta.
-Gere o JSON com as 3 opções ("ofertas", "calmo", "curto") seguindo rigorosamente essas instruções.`,
-        },
-      ];
-
+      // Comprime até 2 imagens localmente (~900px, 75% JPEG) para envio instantâneo e confiável
+      const preparedImages: { base64: string; mediaType: string; dataUrl: string }[] = [];
       for (const imgUrl of imagesToRead) {
-        if (imgUrl && (imgUrl.startsWith('http') || imgUrl.startsWith('data:'))) {
-          userContent.push({
-            type: 'image_url',
-            image_url: { url: imgUrl },
-          });
+        if (!imgUrl) continue;
+        try {
+          const resp = await fetch(imgUrl);
+          if (!resp.ok) continue;
+          const blob = await resp.blob();
+          const file = new File([blob], 'arte.jpg', { type: blob.type || 'image/jpeg' });
+          const dataUrl = await compressImage(file, 900, 0.75);
+          const base64 = dataUrl.split(',')[1];
+          if (base64) {
+            preparedImages.push({ base64, mediaType: 'image/jpeg', dataUrl });
+          }
+        } catch (imgErr) {
+          console.warn('Falha ao comprimir imagem para legenda IA:', imgErr);
         }
       }
 
-      const response = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: 'gpt-4o',
-          response_format: { type: 'json_object' },
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userContent },
-          ],
-          temperature: 0.7,
-        }),
-      });
-
-      if (!response.ok) {
-        throw new Error(`Erro na API da IA (${response.status})`);
+      if (imagesToRead.length > 0 && preparedImages.length === 0) {
+        toast.error('Não foi possível ler a imagem da arte para gerar a legenda.');
+        return;
       }
 
-      const data = await response.json();
-      const rawContent = data?.choices?.[0]?.message?.content || '{}';
-      const parsed = JSON.parse(rawContent);
+      const clientName = selectedClient?.name || 'nosso supermercado';
+      const clientHandle = selectedClient?.instagramUsername || '';
+
+      const systemPrompt = `Você é um copywriter de redes sociais especializado em supermercados, atacarejos e varejo alimentar no Brasil.
+Sua missão é criar legendas para Instagram e Facebook do cliente "${clientName}" baseando-se EXCLUSIVAMENTE no que você vê na(s) imagem(ns) enviada(s).
+
+SIGA ESTRITAMENTE ESTE PADRÃO EM TODAS AS OPÇÕES:
+- Analise visualmente a imagem (tema da campanha, título principal na arte, clima, data comemorativa ou ação promocional) e escreva a legenda de acordo com a imagem.
+- Comece com o nome da campanha visível na imagem + nome do supermercado "${clientName}" (ex: "Sacolão da Economia no ${clientName}!" ou "Natal de Ofertas no ${clientName}!"). Se for arte institucional ou comemorativa sem nome de campanha, abra com uma frase natural ligada ao tema da imagem + "${clientName}".
+- Use linguagem comercial, direta, natural e animada.
+- Faça 2 ou 3 parágrafos curtos, com 1 linha em branco entre eles.
+- Use poucos emojis relacionados ao tema da imagem (no máximo 2 a 5 na legenda toda).
+- Finalize com uma chamada para ação (CTA).
+- Use no máximo 5 hashtags no final.
+- PROIBIDO usar negrito (sem asteriscos **).
+- PROIBIDO citar produtos específicos ou preços que apareçam na imagem.
+- PROIBIDO inventar datas, preços, produtos, horários ou regras que não estejam claros.
+- Entregue somente a legenda pronta dentro do JSON (sem saudações, explicações ou markdown).
+
+Retorne OBRIGATORIAMENTE um JSON válido com 3 opções:
+{
+  "ofertas": "Legenda vibrante e comercial baseada na imagem, com foco em aproveitar o momento/campanha",
+  "calmo": "Legenda convidativa, acolhedora e leve baseada na imagem",
+  "curto": "Legenda bem curta e direta (2 parágrafos curtos + CTA + até 5 hashtags)"
+}`;
+
+      const userInstruction =
+        preparedImages.length > 0
+          ? `Cliente / Supermercado: ${clientName}${clientHandle ? ` (${clientHandle})` : ''}
+Observe atentamente a(s) imagem(ns) anexada(s) e crie as 3 opções de legenda ("ofertas", "calmo", "curto") estritamente de acordo com o conteúdo visual da imagem, sem mencionar preços nem listar produtos. Retorne SOMENTE o JSON válido.`
+          : `Cliente / Supermercado: ${clientName}${clientHandle ? ` (${clientHandle})` : ''}
+Tema do post: ${title || 'Campanha especial'}
+Crie as 3 opções de legenda ("ofertas", "calmo", "curto") em JSON válido, sem mencionar preços nem produtos.`;
+
+      const extractJson = (rawText: string) => {
+        const cleaned = (rawText || '').replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
+        const match = cleaned.match(/\{[\s\S]*\}/);
+        return JSON.parse(match ? match[0] : cleaned);
+      };
+
+      let parsed: any = null;
+
+      // 1. Prioridade: Claude Sonnet mais recente (mesmo motor da auditoria)
+      if (claudeKey) {
+        const claudeModels = ['claude-sonnet-5-6', 'claude-sonnet-4-6', 'claude-sonnet-4-5'];
+        const claudeContent: any[] = [
+          ...preparedImages.map(img => ({
+            type: 'image',
+            source: {
+              type: 'base64',
+              media_type: img.mediaType,
+              data: img.base64,
+            },
+          })),
+          { type: 'text', text: userInstruction },
+        ];
+
+        for (const model of claudeModels) {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 30000);
+          try {
+            const res = await fetch('https://api.anthropic.com/v1/messages', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-api-key': claudeKey,
+                'anthropic-version': '2023-06-01',
+                'anthropic-dangerous-direct-browser-access': 'true',
+              },
+              body: JSON.stringify({
+                model,
+                max_tokens: 1500,
+                system: systemPrompt,
+                messages: [{ role: 'user', content: claudeContent }],
+              }),
+              signal: controller.signal,
+            });
+            clearTimeout(timeoutId);
+
+            if (!res.ok) {
+              if (res.status === 404) continue;
+              throw new Error(`Claude API ${res.status}`);
+            }
+
+            const data = await res.json();
+            const textBlocks = Array.isArray(data?.content)
+              ? data.content
+                  .filter((b: any) => b?.type === 'text' && typeof b?.text === 'string')
+                  .map((b: any) => b.text)
+                  .join('\n')
+                  .trim()
+              : '';
+            if (textBlocks) {
+              parsed = extractJson(textBlocks);
+              break;
+            }
+          } catch (claudeErr) {
+            clearTimeout(timeoutId);
+            console.warn(`[Legenda IA] Falha no Claude (${model}), tentando fallback:`, claudeErr);
+          }
+        }
+      }
+
+      // 2. Fallback automático: OpenAI gpt-4.1 com imagens já comprimidas
+      if (!parsed && openaiKey) {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 30000);
+        try {
+          const openaiContent: any[] = [
+            { type: 'text', text: userInstruction },
+            ...preparedImages.map(img => ({
+              type: 'image_url',
+              image_url: { url: img.dataUrl, detail: 'low' },
+            })),
+          ];
+
+          const response = await fetch('https://api.openai.com/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${openaiKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              model: 'gpt-4.1',
+              response_format: { type: 'json_object' },
+              messages: [
+                { role: 'system', content: systemPrompt },
+                { role: 'user', content: openaiContent },
+              ],
+              temperature: 0.7,
+            }),
+            signal: controller.signal,
+          });
+          clearTimeout(timeoutId);
+
+          if (!response.ok) {
+            throw new Error(`Erro na API da IA (${response.status})`);
+          }
+
+          const data = await response.json();
+          const rawContent = data?.choices?.[0]?.message?.content || '{}';
+          parsed = extractJson(rawContent);
+        } catch (openaiErr) {
+          clearTimeout(timeoutId);
+          throw openaiErr;
+        }
+      }
+
+      if (!parsed) {
+        throw new Error('A IA não conseguiu gerar a legenda. Tente novamente.');
+      }
 
       const sanitizeCaption = (raw?: string): string => {
         if (!raw) return '';
@@ -1360,10 +1476,11 @@ Gere o JSON com as 3 opções ("ofertas", "calmo", "curto") seguindo rigorosamen
               </div>
 
               <Textarea
+                ref={captionTextareaRef}
                 value={caption}
                 onChange={e => setCaption(e.target.value)}
                 placeholder="Escreva a legenda ou clique em 'Gerar Legenda com IA' acima para a IA ler a arte automaticamente..."
-                className="min-h-[120px] bg-black/40 border-white/10 rounded-xl text-sm text-white placeholder:text-white/25 resize-y p-3.5"
+                className="min-h-[120px] bg-black/40 border-white/10 rounded-xl text-sm leading-relaxed text-white placeholder:text-white/25 resize-none overflow-hidden p-3.5"
               />
 
               {/* Sugestões geradas pela IA para trocar com 1 clique */}

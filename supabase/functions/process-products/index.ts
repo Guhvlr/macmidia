@@ -179,7 +179,7 @@ serve(async (req) => {
           'anthropic-version': '2023-06-01',
         },
         body: JSON.stringify({
-          model: 'claude-3-haiku-20240307',
+          model: 'claude-haiku-5-5',
           max_tokens: 4096,
           system: `Você é um parser de elite para listas de ofertas de supermercados. 
 Sua missão é transformar listas brutas em dados estruturados, seguindo REGRAS RÍGIDAS DE PRESERVAÇÃO.
@@ -273,17 +273,22 @@ Formato de Saída (JSON APENAS):
         }
 
         if (item.mode === 'barcode') {
-          const ean = String(item.barcode || '').trim().replace(/[^0-9]/g, '');
+          let ean = String(item.barcode || '').trim().replace(/[^0-9]/g, '');
+          // Proteção contra códigos concatenados (>14 dígitos): extrai EAN-13 válido (789/790 ou primeiros 13)
+          if (ean.length > 14) {
+            const brMatch = ean.match(/(?:789|790)\d{10}/);
+            ean = brMatch ? brMatch[0] : ean.slice(0, 13);
+          }
           const searchEan = ean.replace(/^0+/, '') || '0';
           
           // Generate all possible paddings (standard EAN formats)
           const variations = [
             ean, 
             searchEan,
-            searchEan.padStart(8, '0'),
-            searchEan.padStart(12, '0'),
-            searchEan.padStart(13, '0'),
-            searchEan.padStart(14, '0')
+            searchEan.length <= 8 ? searchEan.padStart(8, '0') : '',
+            searchEan.length <= 12 ? searchEan.padStart(12, '0') : '',
+            searchEan.length <= 13 ? searchEan.padStart(13, '0') : '',
+            searchEan.length <= 14 ? searchEan.padStart(14, '0') : ''
           ];
           const uniqueVariations = [...new Set(variations)].filter(v => v.length > 0);
           const orFilter = uniqueVariations.map(v => `ean.eq."${v}"`).join(',') + `,name.eq."${ean}"`;
@@ -304,8 +309,8 @@ Formato de Saída (JSON APENAS):
               mode: 'barcode',
               display_name: ean,
               price: item.price || null,
-              found: true,
-              match: { name: ean, ean: ean, images: [] },
+              found: false,
+              match: null,
               confidence: 'none',
               confidence_reason: 'Código de barras não encontrado no banco',
               warning: 'Produto não cadastrado. Adicione uma foto para criar o cadastro.',

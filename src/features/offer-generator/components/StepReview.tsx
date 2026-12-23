@@ -23,6 +23,7 @@ import { Input } from '@/components/ui/input';
 import { toast } from 'sonner';
 import { ProductImageWithFormat } from './ProductImageWithFormat';
 import { padEan, getImageUrl } from '@/lib/ean';
+import { parseBarcodeLine, lookupBarcodeProduct, type ParsedBarcodeLine } from '../utils/barcodeParser';
 import { ReviewCard } from './review/ReviewCard';
 import { ProductDetailPanel } from './review/ProductDetailPanel';
 import { BulkSearchArea } from './review/BulkSearchArea';
@@ -352,83 +353,136 @@ export const StepReview = () => {
     if (!bulkInput.trim()) return;
     setIsProcessing(true);
     try {
-      const { data, error } = await supabase.functions.invoke('process-products', { 
-        body: { bulkInput, clientName: selectedClientName } 
-      });
-      if (error) throw error;
-      
-      const results: ProductItem[] = (data.results || []).map((res: any, idx: number) => {
-        const found = !!(res.found && res.match);
-        let isBarcode = res.mode === 'barcode';
-        
-        const firstWord = (res.original || '').trim().split(/\s+/)[0];
-        if (/^\d{13}$/.test(firstWord)) {
-          isBarcode = true;
-        }
+      const lines = bulkInput
+        .split(/\r?\n/)
+        .map(l => l.trim())
+        .filter(Boolean);
 
-        const confidence = res.confidence || 'none';
-        
-        // Usar o display_name da IA se disponível, senão limpar o original
-        let displayName = res.display_name || res.original || 'Produto sem nome';
-        if (!res.display_name) {
-          displayName = displayName.replace(/\s*[-–—]\s*(R\$\s*)?\d+[,.]\d{2}/gi, '');
-          displayName = displayName.replace(/\s+(R\$\s*)?\d+[,.]\d{2}/gi, '');
-        }
-        displayName = displayName.trim();
+      const barcodeEntries: { lineIdx: number; parsed: ParsedBarcodeLine }[] = [];
+      const descriptionEntries: { lineIdx: number; text: string }[] = [];
 
-        let extractedEan = res.match?.ean;
-        if (!extractedEan && isBarcode) {
-          extractedEan = firstWord;
-        }
-
-        let images: string[] = [];
-        if (found) {
-          if (res.match?.image_path) {
-            images = [`https://ebvvmddizsggrqasnnvv.supabase.co/storage/v1/object/public/product-images/${res.match.image_path}`];
-          } else if (res.match?.ean) {
-            images = [getImageUrl(res.match.ean, res.match.client_name)];
-          }
-        } else if (isBarcode && extractedEan) {
-          images = [getImageUrl(extractedEan)];
-        }
-
-        let price = 'R$ 0,00';
-        if (res.price) {
-          price = `R$ ${String(res.price).replace('.', ',')}`;
+      lines.forEach((line, lineIdx) => {
+        const parsed = parseBarcodeLine(line);
+        if (parsed) {
+          barcodeEntries.push({ lineIdx, parsed });
         } else {
-          const priceMatches = [...(res.original || '').matchAll(/(?:R\$\s*)?(\d+[,.]\d{2})/gi)];
-          if (priceMatches.length > 0) {
-             price = `R$ ${priceMatches[priceMatches.length - 1][1].replace('.', ',')}`;
-          }
+          descriptionEntries.push({ lineIdx, text: line });
         }
-
-        let suffix = res.match?.unit || 'cada';
-        if (!res.match?.unit) {
-          const originalLower = (res.original || '').toLowerCase();
-          if (originalLower.match(/\b(kg|kilo|kilos)\b/i)) {
-            suffix = 'KG';
-          } else if (originalLower.match(/\b(cada|unidade|unid|uni|un)\b/i)) {
-            suffix = 'cada';
-          }
-        }
-
-        return {
-          id: `item-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 9)}`,
-          name: displayName,
-          ean: extractedEan || (isBarcode ? firstWord : 'N/A'),
-          price,
-          suffix,
-          images,
-          brand: res.match?.brand,
-          line: res.match?.line,
-          category: res.section || res.match?.category, // Usar seção da IA como categoria prioritária
-          confidence,
-          confidence_reason: res.confidence_reason,
-          warning: res.warning,
-          mode: res.mode || 'description',
-          client_name: res.match?.client_name || (res.match === null ? (selectedClientName || undefined) : res.match?.client_name),
-        } as ProductItem;
       });
+
+      const resultsByLine = new Map<number, ProductItem[]>();
+
+      // 1. Linhas com código de barras: busca determinística direto no banco (sem IA, sem alucinação)
+      const BARCODE_CHUNK = 8;
+      for (let i = 0; i < barcodeEntries.length; i += BARCODE_CHUNK) {
+        const chunk = barcodeEntries.slice(i, i + BARCODE_CHUNK);
+        const items = await Promise.all(
+          chunk.map(({ lineIdx, parsed }) =>
+            lookupBarcodeProduct(parsed, selectedClientName, supabase, lineIdx).then(item => ({
+              lineIdx,
+              item,
+            }))
+          )
+        );
+        items.forEach(({ lineIdx, item }) => {
+          resultsByLine.set(lineIdx, [item]);
+        });
+      }
+
+      // 2. Linhas de descrição pura: continua usando a Edge Function process-products (IA + fuzzy)
+      if (descriptionEntries.length > 0) {
+        const descBulkInput = descriptionEntries.map(e => e.text).join('\n');
+        const { data, error } = await supabase.functions.invoke('process-products', {
+          body: { bulkInput: descBulkInput, clientName: selectedClientName },
+        });
+        if (error) throw error;
+
+        const mappedDesc: ProductItem[] = (data?.results || []).map((res: any, idx: number) => {
+          const isRealDbMatch = !!(res.found && res.match && (res.match.id || res.match.image_path));
+          let isBarcode = res.mode === 'barcode';
+
+          const firstWord = (res.original || '').trim().split(/\s+/)[0];
+          if (/^\d{8,14}$/.test(firstWord)) {
+            isBarcode = true;
+          }
+
+          const confidence = res.confidence || 'none';
+
+          // Usar o display_name da IA se disponível, senão limpar o original
+          let displayName = res.display_name || res.original || 'Produto sem nome';
+          if (!res.display_name) {
+            displayName = displayName.replace(/\s*[-–—]\s*(R\$\s*)?\d+[,.]\d{2}/gi, '');
+            displayName = displayName.replace(/\s+(R\$\s*)?\d+[,.]\d{2}/gi, '');
+          }
+          displayName = displayName.trim();
+
+          let extractedEan = res.match?.ean;
+          if (!extractedEan && isBarcode) {
+            extractedEan = firstWord;
+          }
+
+          let images: string[] = [];
+          if (isRealDbMatch) {
+            if (res.match?.image_path) {
+              images = [`https://ebvvmddizsggrqasnnvv.supabase.co/storage/v1/object/public/product-images/${res.match.image_path}`];
+            } else if (res.match?.ean) {
+              const url = getImageUrl(res.match.ean, res.match.client_name);
+              if (url) images = [url];
+            }
+          }
+
+          let price = 'R$ 0,00';
+          if (res.price) {
+            price = `R$ ${String(res.price).replace('.', ',')}`;
+          } else {
+            const priceMatches = [...(res.original || '').matchAll(/(?:R\$\s*)?(\d+[,.]\d{2})/gi)];
+            if (priceMatches.length > 0) {
+              price = `R$ ${priceMatches[priceMatches.length - 1][1].replace('.', ',')}`;
+            }
+          }
+
+          let suffix = res.match?.unit || 'cada';
+          if (!res.match?.unit) {
+            const originalLower = (res.original || '').toLowerCase();
+            if (originalLower.match(/\b(kg|kilo|kilos)\b/i)) {
+              suffix = 'KG';
+            } else if (originalLower.match(/\b(cada|unidade|unid|uni|un)\b/i)) {
+              suffix = 'cada';
+            }
+          }
+
+          return {
+            id: `item-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 9)}`,
+            name: displayName,
+            ean: extractedEan || (isBarcode ? firstWord : 'N/A'),
+            price,
+            suffix,
+            images,
+            brand: res.match?.brand,
+            line: res.match?.line,
+            category: res.section || res.match?.category,
+            confidence,
+            confidence_reason: res.confidence_reason,
+            warning: res.warning,
+            mode: res.mode || 'description',
+            client_name: res.match?.client_name || (res.match === null ? (selectedClientName || undefined) : res.match?.client_name),
+          } as ProductItem;
+        });
+
+        // Associa cada item retornado à linha de descrição correspondente mantendo a ordem original
+        mappedDesc.forEach((item, idx) => {
+          const entry = descriptionEntries[idx] || descriptionEntries[descriptionEntries.length - 1];
+          const bucket = resultsByLine.get(entry.lineIdx) || [];
+          bucket.push(item);
+          resultsByLine.set(entry.lineIdx, bucket);
+        });
+      }
+
+      const results: ProductItem[] = [];
+      for (let i = 0; i < lines.length; i++) {
+        const lineItems = resultsByLine.get(i);
+        if (lineItems) results.push(...lineItems);
+      }
 
       const exact = results.filter(r => r.confidence === 'exact').length;
       const high = results.filter(r => r.confidence === 'high').length;

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useCallback, useMemo, ReactNode } from 'react';
+import React, { createContext, useContext, useCallback, useMemo, useRef, useEffect, ReactNode } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import { useKanban } from './KanbanContext';
@@ -12,54 +12,151 @@ interface AutomationContextType {
 
 const AutomationContext = createContext<AutomationContextType | undefined>(undefined);
 
+interface AuditQueueItem {
+  cardId: string;
+  auto: boolean;
+}
+
 export function AutomationProvider({ children }: { children: ReactNode }) {
   const { kanbanCards, updateKanbanCard } = useKanban();
+  const kanbanCardsRef = useRef(kanbanCards);
+  kanbanCardsRef.current = kanbanCards;
 
-  const triggerAICorrection = useCallback(async (cardId: string) => {
+  const auditQueueRef = useRef<AuditQueueItem[]>([]);
+  const queuedIdsRef = useRef<Set<string>>(new Set());
+  const isProcessingQueueRef = useRef(false);
+
+  const runSingleAudit = useCallback(async (cardId: string, isAuto: boolean) => {
     try {
-      const card = kanbanCards.find(c => c.id === cardId);
+      const card = kanbanCardsRef.current.find(c => c.id === cardId);
       if (!card) return;
 
-      toast.info('🤖 IA Auditora: Redimensionando imagens...');
+      const imageUrls = card.images || [];
+      const description = (card.description || '').trim();
+
+      if (imageUrls.length === 0 || !description) {
+        if (!isAuto) {
+          toast.error(
+            imageUrls.length === 0
+              ? 'Nenhuma imagem encontrada no card para auditar.'
+              : 'O card não possui descrição/pedido para auditar.'
+          );
+        }
+        return;
+      }
+
+      const cardLabel = card.title ? `"${card.title}"` : 'card';
+
+      if (!isAuto) {
+        toast.info('🤖 IA Auditora: Redimensionando imagens...');
+      } else {
+        toast.info(`🤖 IA Auditora: Auditando ${cardLabel}...`);
+      }
 
       // TURBO: Resize images on client-side
       const imagesBase64: string[] = [];
-      const imageUrls = card.images || [];
-
-      if (imageUrls.length > 0) {
-        for (const url of imageUrls.slice(0, 13)) {
-          try {
-            const resp = await fetch(url);
-            const blob = await resp.blob();
-            const file = new File([blob], "image.jpg", { type: "image/jpeg" });
-            const resizedBase64 = await compressImage(file, 1024, 0.5);
-            const base64Data = resizedBase64.split(',')[1];
-            imagesBase64.push(base64Data);
-          } catch (imgErr) {
-            console.warn('Erro ao processar imagem para IA:', imgErr);
-          }
+      for (const url of imageUrls.slice(0, 13)) {
+        try {
+          const resp = await fetch(url);
+          const blob = await resp.blob();
+          const file = new File([blob], "image.jpg", { type: "image/jpeg" });
+          // Alta nitidez (1800px, 90% JPEG) para a IA ler centavos, pesos e datas sem borrar
+          const resizedBase64 = await compressImage(file, 1800, 0.9);
+          const base64Data = resizedBase64.split(',')[1];
+          imagesBase64.push(base64Data);
+        } catch (imgErr) {
+          console.warn('Erro ao processar imagem para IA:', imgErr);
         }
       }
 
-      toast.info('🤖 IA Auditora: Enviando para análise...');
+      if (imagesBase64.length === 0) {
+        if (!isAuto) toast.error('Nenhuma imagem encontrada no card para auditar.');
+        return;
+      }
+
+      if (!isAuto) {
+        toast.info('🤖 IA Auditora: Enviando para análise...');
+      }
 
       const { data, error } = await supabase.functions.invoke('ai-correction', {
         body: { cardId, imagesBase64 }
       });
 
       if (error) throw error;
-      
-      const analysis = data.analysis;
-      if (analysis?.hasErrors) {
-        toast.warning('🤖 Auditoria: Encontrei divergências.');
+      if (data?.error) throw new Error(data.error);
+
+      const analysis = data?.analysis;
+      if (!analysis || typeof analysis.hasErrors !== 'boolean') {
+        throw new Error('A IA não retornou um relatório válido.');
+      }
+      if (analysis.hasErrors) {
+        toast.warning(`🤖 Auditoria ${cardLabel}: Encontrei divergências (movido para Alteração).`);
       } else {
-        toast.success('🤖 Auditoria: Tudo ok.');
+        toast.success(`🤖 Auditoria ${cardLabel}: Tudo ok! Mantido em Correção.`);
       }
     } catch (err: any) {
       console.error('Audit Error:', err);
       toast.error(`IA Auditora: ${err.message || 'Falha no processamento'}`);
     }
-  }, [kanbanCards, updateKanbanCard]);
+  }, []);
+
+  const processAuditQueue = useCallback(async () => {
+    if (isProcessingQueueRef.current) return;
+    isProcessingQueueRef.current = true;
+    try {
+      while (auditQueueRef.current.length > 0) {
+        const next = auditQueueRef.current.shift()!;
+        try {
+          await runSingleAudit(next.cardId, next.auto);
+        } finally {
+          queuedIdsRef.current.delete(next.cardId);
+        }
+        if (auditQueueRef.current.length > 0) {
+          await new Promise(resolve => setTimeout(resolve, 800));
+        }
+      }
+    } finally {
+      isProcessingQueueRef.current = false;
+    }
+  }, [runSingleAudit]);
+
+  const enqueueAudit = useCallback((cardId: string, auto: boolean) => {
+    if (queuedIdsRef.current.has(cardId)) return;
+
+    const card = kanbanCardsRef.current.find(c => c.id === cardId);
+    if (!card) return;
+    const hasImages = Array.isArray(card.images) && card.images.length > 0;
+    const hasDescription = Boolean((card.description || '').trim());
+
+    if (auto && (!hasImages || !hasDescription)) {
+      return;
+    }
+
+    queuedIdsRef.current.add(cardId);
+    auditQueueRef.current.push({ cardId, auto });
+
+    // Marca status como 'analyzing' imediatamente para feedback visual no card
+    if (hasImages && hasDescription) {
+      void supabase.from('kanban_cards').update({ ai_status: 'analyzing' }).eq('id', cardId);
+    }
+
+    void processAuditQueue();
+  }, [processAuditQueue]);
+
+  useEffect(() => {
+    const handleAutoAudit = (event: Event) => {
+      const cardId = (event as CustomEvent<{ cardId?: string }>).detail?.cardId;
+      if (cardId) {
+        enqueueAudit(cardId, true);
+      }
+    };
+    window.addEventListener('macmidia:auto-audit-card', handleAutoAudit);
+    return () => window.removeEventListener('macmidia:auto-audit-card', handleAutoAudit);
+  }, [enqueueAudit]);
+
+  const triggerAICorrection = useCallback(async (cardId: string) => {
+    enqueueAudit(cardId, false);
+  }, [enqueueAudit]);
 
   const fixDescriptionWithAI = useCallback(async (cardId: string, mode: 'keep_sequence' | 'organize' | 'barcode' = 'keep_sequence') => {
     try {
@@ -209,7 +306,7 @@ REGRAS DE PRESERVAÇÃO:
         method: 'POST',
         headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          model: 'gpt-4o',
+          model: 'gpt-4.1',
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: card.description }
@@ -301,7 +398,7 @@ REGRAS DE PRESERVAÇÃO:
         method: 'POST',
         headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          model: 'gpt-4o',
+          model: 'gpt-4.1',
           messages: [
             { role: 'system', content: "Você é um assistente de produção de encartes. Retorne APENAS o texto final, sem comentários ou explicações." },
             { role: 'user', content: `COMANDO: ${userPrompt}\n\nTEXTO ATUAL:\n${card.description}` }

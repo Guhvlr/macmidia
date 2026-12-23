@@ -1,6 +1,8 @@
 // =====================================================
-// AI Correction: Claude Sonnet (ANTHROPIC) - PROMPT V2
+// AI Correction: Claude Sonnet (ANTHROPIC) - V3 (2 Etapas)
 // =====================================================
+// Etapa 1: Leitura cega de cada arte (sem ver o pedido, elimina viés)
+// Etapa 2: Conferência rigorosa da transcrição vs pedido do cliente
 // Deploy: supabase functions deploy ai-correction --no-verify-jwt
 // =====================================================
 
@@ -12,147 +14,284 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-async function analyzeWithClaude(card: any, claudeKey: string, providedImages: string[]): Promise<any> {
-  const description = card.description || '';
+const CLAUDE_MODEL_CANDIDATES = [
+  'claude-sonnet-5-6',
+  'claude-sonnet-4-6',
+  'claude-sonnet-4-5',
+  'claude-sonnet-4-20250514',
+];
 
-  const messageContent: any[] = [];
+async function callClaude(
+  claudeKey: string,
+  content: any[],
+  maxTokens = 4096
+): Promise<string> {
+  let lastError: any = null;
 
-  if (providedImages && providedImages.length > 0) {
-    for (const base64 of providedImages) {
-      messageContent.push({
-        type: "image",
-        source: {
-          type: "base64",
-          media_type: "image/jpeg",
-          data: base64,
-        },
-      });
+  for (const model of CLAUDE_MODEL_CANDIDATES) {
+    const MAX_RETRIES = 2;
+    for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 50000);
+
+      try {
+        console.log(`[AUDITORIA CLAUDE] Modelo=${model} Tentativa ${attempt}/${MAX_RETRIES}...`);
+
+        const response = await fetch('https://api.anthropic.com/v1/messages', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': claudeKey,
+            'anthropic-version': '2023-06-01',
+          },
+          body: JSON.stringify({
+            model,
+            max_tokens: maxTokens,
+            messages: [{ role: 'user', content }],
+          }),
+          signal: controller.signal,
+        });
+
+        clearTimeout(timeoutId);
+
+        if (!response.ok) {
+          const errTxt = await response.text();
+          // Se o ID do modelo não estiver disponível nesta conta, tenta o próximo candidato
+          if (response.status === 404 || errTxt.toLowerCase().includes('not_found_error')) {
+            console.warn(`[AUDITORIA CLAUDE] Modelo ${model} indisponível, tentando próximo...`);
+            lastError = new Error(`Model ${model} unavailable: ${errTxt}`);
+            break;
+          }
+          if ((response.status === 529 || response.status === 429) && attempt < MAX_RETRIES) {
+            await new Promise(r => setTimeout(r, 3000));
+            continue;
+          }
+          throw new Error(`Anthropic API Error ${response.status}: ${errTxt}`);
+        }
+
+        const result = await response.json();
+        const textBlocks = Array.isArray(result.content)
+          ? result.content
+              .filter((b: any) => b?.type === 'text' && typeof b?.text === 'string')
+              .map((b: any) => b.text)
+              .join('\n')
+              .trim()
+          : '';
+        if (!textBlocks) {
+          throw new Error(
+            `Claude retornou resposta sem texto (modelo=${model}, tipos=${JSON.stringify(
+              (result.content || []).map((b: any) => b?.type)
+            )})`
+          );
+        }
+        return textBlocks;
+      } catch (err: any) {
+        clearTimeout(timeoutId);
+        lastError = err;
+        if (err.name === 'AbortError') {
+          if (attempt < MAX_RETRIES) continue;
+          throw new Error('O Claude demorou demais para responder. Tente novamente.');
+        }
+        if (attempt < MAX_RETRIES) {
+          await new Promise(r => setTimeout(r, 2000));
+          continue;
+        }
+        throw err;
+      }
     }
   }
 
-  messageContent.push({
-    type: "text",
-    text: `Você é um auditor EXTREMAMENTE RIGOROSO e PRECISO de artes gráficas para supermercados.
+  throw lastError || new Error('Nenhum modelo Claude disponível para auditoria.');
+}
 
-PEDIDO DO CLIENTE (fonte da verdade absoluta):
+function extractJson(text: string): any {
+  const cleaned = (text || '').replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
+  const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
+  return JSON.parse(jsonMatch ? jsonMatch[0] : cleaned);
+}
+
+/**
+ * Etapa 1: Leitura CEGA de cada arte individualmente (sem acesso ao pedido do cliente).
+ * Evita que a IA "enxergue" o preço do pedido por viés de confirmação.
+ */
+async function readSingleImageBlind(base64: string, index: number, claudeKey: string): Promise<any> {
+  const prompt = `Você é um transcritor visual (OCR) ultra preciso de artes de supermercado.
+Leia TUDO o que aparece nesta imagem (Arte #${index + 1}) exatamente como está escrito, sem corrigir nem adivinhar.
+
+Regras:
+- Transcreva cada número e centavo com máxima atenção (ex: 9,98 é diferente de 9,99; 6,78 é diferente de 6,99).
+- Anote o nome do produto, peso/volume/unidade (kg, g, ml, L, un, cada), o preço exato visível e descreva brevemente o que a foto do produto mostra.
+- IMPORTANTE SOBRE FOTOS COM SABORES/FRAGRÂNCIAS: Em "foto_mostra", SEMPRE informe quantas embalagens/sabores/fragrâncias diferentes daquele produto aparecem na foto (ex: "apenas 1 embalagem sabor limão" ou "2 embalagens de sabores diferentes: uva e laranja").
+- Anote datas de validade da oferta ou dias da semana visíveis na arte.
+
+Retorne SOMENTE JSON válido (sem markdown):
+{
+  "arte": ${index + 1},
+  "datas_visiveis": ["..."],
+  "itens": [
+    {
+      "produto_texto": "texto exato na arte",
+      "preco_lido": "R$ X,XX",
+      "unidade": "cada/kg/etc",
+      "foto_mostra": "descrição curta da foto do produto"
+    }
+  ]
+}`;
+
+  const raw = await callClaude(
+    claudeKey,
+    [
+      {
+        type: 'image',
+        source: {
+          type: 'base64',
+          media_type: 'image/jpeg',
+          data: base64,
+        },
+      },
+      { type: 'text', text: prompt },
+    ],
+    2048
+  );
+
+  try {
+    return extractJson(raw);
+  } catch {
+    return { arte: index + 1, raw_text: raw };
+  }
+}
+
+async function analyzeWithClaude(card: any, claudeKey: string, providedImages: string[]): Promise<any> {
+  const description = (card.description || '').trim();
+  const images = Array.isArray(providedImages) ? providedImages.filter(Boolean) : [];
+
+  if (images.length === 0) {
+    throw new Error('Nenhuma imagem foi enviada para auditoria. Anexe a arte no card e tente novamente.');
+  }
+  if (!description) {
+    throw new Error('O card não possui descrição/pedido do cliente para comparar com a arte.');
+  }
+
+  // Etapa 1: transcreve cada arte separadamente (em lotes de 3 para rapidez sem estourar rate limit)
+  const transcriptions: any[] = [];
+  const CHUNK_SIZE = 3;
+  for (let i = 0; i < images.length; i += CHUNK_SIZE) {
+    const slice = images.slice(i, i + CHUNK_SIZE);
+    const batch = await Promise.all(
+      slice.map((b64, offset) => readSingleImageBlind(b64, i + offset, claudeKey))
+    );
+    transcriptions.push(...batch);
+  }
+
+  // Compila comentários do card em ordem cronológica (mais antigo -> mais recente)
+  const rawComments = Array.isArray(card.comments) ? card.comments : [];
+  const formattedComments = rawComments
+    .filter((c: any) => c && typeof c.text === 'string' && c.text.trim().length > 0)
+    .sort((a: any, b: any) => {
+      const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      return ta - tb;
+    })
+    .map((c: any, idx: number) => {
+      const author = c.userName || 'Usuário';
+      const dateStr = c.createdAt ? new Date(c.createdAt).toLocaleString('pt-BR') : '';
+      return `[${idx + 1}] ${author}${dateStr ? ` (${dateStr})` : ''}: ${c.text.trim()}`;
+    })
+    .join('\n');
+
+  const commentsSection = formattedComments
+    ? `\nCOMENTÁRIOS / ALTERAÇÕES POSTERIORES NO CARD (ordem cronológica — OS MAIS RECENTES SOBRESCREVEM A DESCRIÇÃO ORIGINAL):\n${formattedComments}\n`
+    : `\nCOMENTÁRIOS / ALTERAÇÕES POSTERIORES NO CARD:\nNenhum comentário registrado.\n`;
+
+  // Etapa 2: compara rigorosamente a transcrição cega com o pedido do cliente + comentários
+  const comparePrompt = `Você é um auditor EXTREMAMENTE RIGOROSO de artes gráficas de supermercado.
+
+PEDIDO DO CLIENTE (descrição original do card):
 ${description}
+${commentsSection}
+TRANSCRIÇÃO CEGA LIDA DIRETAMENTE NAS ARTES (${transcriptions.length} imagem(ns)):
+${JSON.stringify(transcriptions, null, 2)}
 
 TAREFA:
-Leia com MÁXIMA ATENÇÃO cada preço visível na imagem da arte e compare com o pedido acima.
+Compare CADA item, preço, unidade/peso, foto, variedade de sabores/fragrâncias e data da transcrição das artes contra o PEDIDO FINAL DO CLIENTE (considerando a descrição original atualizada pelos comentários).
 
 REGRAS CRÍTICAS:
-1. Leia cada número com cuidado. R$9,98 é DIFERENTE de R$9,99. R$6,78 é DIFERENTE de R$6,99.
-2. Se um preço na arte for DIFERENTE do pedido, mesmo que por 1 centavo, é ERRO.
-3. Se um produto do pedido NÃO aparecer na arte, é ERRO.
-4. Se uma imagem na arte mostrar um produto diferente do que o texto indica, é ERRO.
-5. Datas: compare a data do pedido com a data visível na arte.
-6. NÃO assuma que está certo. Leia o número exato que aparece na imagem.
-7. Para cada produto, escreva o valor EXATO que você leu na arte e compare com o pedido.
+1. PRIORIDADE DOS COMENTÁRIOS (MUITO IMPORTANTE):
+   - Os comentários do card representam alterações feitas depois pelo cliente ou pela equipe. Comentários mais recentes SOBRESCREVEM a descrição original (e comentários mais novos sobrescrevem os mais antigos).
+   - Se um comentário alterou um preço, valide a arte contra o PREÇO NOVO do comentário (NÃO acuse erro por ser diferente da descrição original).
+   - Se um comentário pediu para RETIRAR/REMOVER um produto, NÃO acuse falta desse produto na arte; pelo contrário, se ele ainda aparecer na arte, acuse erro ("deveria ter sido removido conforme comentário").
+   - Se um comentário pediu troca de foto, descrição, marca ou sabor, valide já considerando essa atualização.
+2. Qualquer diferença de preço em relação ao pedido final, mesmo de 1 centavo (ex: R$9,98 vs R$9,99), é ERRO.
+3. Produto presente no pedido final (não removido nos comentários) mas ausente em todas as artes é ERRO.
+4. Produto com foto que não corresponde ao texto (ex: texto diz "Coca-Cola 2L" mas foto mostra "Guaraná") é ERRO.
+5. FRAGRÂNCIAS / SABORES / DIVERSOS NA FOTO (OBRIGATÓRIO):
+   - Sempre que um produto no pedido final ou na arte indicar variedade — palavras como "Sabores", "Fragrâncias", "Diversos", "Sortidos", "Tipos" — a foto desse produto na arte NÃO pode mostrar apenas 1 sabor/fragrância/embalagem: precisa mostrar PELO MENOS 2 sabores/fragrâncias diferentes (ex: 2 ou 3 embalagens variadas juntas).
+   - Se o texto disser sabores/fragrâncias/diversos mas a foto mostrar apenas 1 embalagem/sabor, marque ERRO em "Imagens" e inclua em "corrections":
+     "Arte #N — Produto X (sabores/fragrâncias): foto mostra só 1 opção → colocar pelo menos 2 sabores/fragrâncias diferentes".
+6. Data da oferta diferente do pedido final é ERRO.
+7. Em "corrections", escreva CADA erro em 1 linha BEM CURTA e DIRETA no formato:
+   "Arte #N — Produto: o que está na arte → o que deve ficar"
+   Exemplos:
+   - "Arte #1 — Detergente Ypê 500ml: R$ 2,89 → R$ 3,99"
+   - "Arte #1 — Água Sanitária 1L: marca Ypê → Zupp"
+   - "Arte #1 — Refresco Sabores: foto mostra só 1 sabor → colocar pelo menos 2 sabores diferentes"
+   - "Arte #2 — Tixan 2,2kg (preço normal): R$ 24,90 → R$ 29,90"
+   - "Faltando na arte — Café Pilão 500g (R$ 18,90)"
+8. Em "summary", escreva APENAS 1 frase curta (ex: "4 erros encontrados (3 na Arte #1, 1 na Arte #2).").
+9. Não invente erros: se preço, produto, foto, sabores/fragrâncias e data batem exatamente com o pedido final (já aplicando os comentários), marque ok: true.
 
 FORMATO DE RESPOSTA — retorne SOMENTE este JSON válido, sem markdown:
 {
   "hasErrors": true ou false,
-  "summary": "Resumo objetivo: quantos erros encontrados e quais produtos",
+  "summary": "1 frase curta com a quantidade de erros",
   "checklist": [
     {
       "item": "Preços",
       "ok": true ou false,
-      "observacao": "Liste cada produto com: nome (arte: R$X,XX vs pedido: R$X,XX). Se OK, confirme cada preço lido."
+      "observacao": "Resumo curto: apenas divergências ou 'Todos os preços conferem'."
     },
     {
       "item": "Produtos",
       "ok": true ou false,
-      "observacao": "Todos os produtos do pedido estão na arte? Liste os ausentes se houver."
+      "observacao": "Resumo curto: produtos ausentes ou 'Todos os produtos presentes'."
     },
     {
       "item": "Imagens",
       "ok": true ou false,
-      "observacao": "As fotos dos produtos correspondem aos produtos descritos?"
+      "observacao": "Resumo curto: fotos divergentes ou 'Todas as fotos conferem'."
     },
     {
       "item": "Datas",
       "ok": true ou false,
-      "observacao": "Data na arte vs data no pedido."
+      "observacao": "Resumo curto: divergência de data ou 'OK / não informada'."
     }
   ],
   "corrections": [
-    "Correção 1: descrição detalhada do que corrigir",
-    "Correção 2: ..."
+    "Arte #1 — Produto X: R$ 9,98 → R$ 9,99"
   ]
-}`
-  });
+}`;
 
-  const MAX_RETRIES = 3;
-  let lastError = null;
+  const rawComparison = await callClaude(claudeKey, [{ type: 'text', text: comparePrompt }], 4096);
+  const parsed = extractJson(rawComparison);
 
-  for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 40000);
-
-    try {
-      console.log(`[AUDITORIA CLAUDE] Tentativa ${attempt}/${MAX_RETRIES}...`);
-
-      const response = await fetch('https://api.anthropic.com/v1/messages', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': claudeKey,
-          'anthropic-version': '2023-06-01',
-        },
-        body: JSON.stringify({
-          model: 'claude-sonnet-4-20250514',
-          max_tokens: 2000,
-          messages: [
-            {
-              role: 'user',
-              content: messageContent,
-            }
-          ],
-        }),
-        signal: controller.signal,
-      });
-
-      clearTimeout(timeoutId);
-
-      if (!response.ok) {
-        const errTxt = await response.text();
-        if ((response.status === 529 || response.status === 429) && attempt < MAX_RETRIES) {
-          console.warn(`[AUDITORIA CLAUDE] Servidor ocupado (${response.status}). Aguardando 3s...`);
-          await new Promise(r => setTimeout(r, 3000));
-          continue;
-        }
-        throw new Error(`Anthropic API Error ${response.status}: ${errTxt}`);
-      }
-
-      const result = await response.json();
-      let textResponse = result.content?.[0]?.text || '{}';
-
-      textResponse = textResponse.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
-
-      const jsonMatch = textResponse.match(/\{[\s\S]*\}/);
-      if (jsonMatch) textResponse = jsonMatch[0];
-
-      return JSON.parse(textResponse);
-
-    } catch (err: any) {
-      clearTimeout(timeoutId);
-      lastError = err;
-
-      if (err.name === 'AbortError') {
-        console.warn(`[AUDITORIA CLAUDE] Timeout na tentativa ${attempt}.`);
-        if (attempt < MAX_RETRIES) continue;
-        throw new Error('O Claude demorou demais. Tente novamente.');
-      }
-
-      if (attempt < MAX_RETRIES) {
-        await new Promise(r => setTimeout(r, 2000));
-        continue;
-      }
-      throw err;
-    }
+  // Validação estrita: nunca aprovar resposta vazia ou malformada
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    typeof parsed.hasErrors !== 'boolean' ||
+    !Array.isArray(parsed.checklist) ||
+    parsed.checklist.length === 0
+  ) {
+    throw new Error('A IA retornou um relatório incompleto. Tente auditar novamente.');
   }
 
-  throw lastError || new Error('Falha desconhecida na Auditoria.');
+  const anyChecklistFailed = parsed.checklist.some((c: any) => c?.ok === false);
+  const hasCorrections = Array.isArray(parsed.corrections) && parsed.corrections.length > 0;
+  if (anyChecklistFailed || hasCorrections) {
+    parsed.hasErrors = true;
+  }
+
+  return parsed;
 }
 
 Deno.serve(async (req) => {

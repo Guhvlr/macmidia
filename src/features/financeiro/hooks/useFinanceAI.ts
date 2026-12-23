@@ -181,7 +181,7 @@ export function useFinanceAI(onEntryChanged?: () => void) {
           'Authorization': `Bearer ${settings.value}`
         },
         body: JSON.stringify({
-          model: 'gpt-4o',
+          model: 'gpt-4.1',
           messages: apiMessages,
           tools: tools,
           tool_choice: 'auto',

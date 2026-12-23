@@ -88,7 +88,7 @@ Retorne JSON: {"clientName": "...", "description": "..."}`;
         method: 'POST',
         headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          model: 'gpt-4o-mini',
+          model: 'gpt-4.1-mini',
           messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: description }],
           response_format: { type: 'json_object' },
           temperature: 0.3,

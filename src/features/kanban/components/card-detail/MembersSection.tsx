@@ -1,5 +1,5 @@
 import React, { memo } from "react";
-import { X, Plus, Sparkles, CheckCircle2, Clock, Send, Edit3, LayoutList, Trash, MoveRight, ScanBarcode } from 'lucide-react';
+import { X, Plus, Sparkles, CheckCircle2, Clock, Send, Edit3, LayoutList, Trash, MoveRight, ScanBarcode, ShieldCheck, Loader2 } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -659,9 +659,22 @@ export const MembersSection = memo( ({
             >
               <DropdownMenuLabel className="text-[9px] font-black uppercase tracking-widest text-white/30 px-3 py-2">Assistente de Produção</DropdownMenuLabel>
               <DropdownMenuSeparator className="bg-white/5 mx-1" />
-              
 
-    
+              <DropdownMenuItem
+                onClick={() => triggerAICorrection(card.id)}
+                disabled={card.aiStatus === 'analyzing'}
+                className="text-[11px] font-bold py-3 px-3 cursor-pointer rounded-xl text-amber-300 hover:bg-amber-500/10 focus:bg-amber-500/10 focus:text-amber-200 transition-all flex items-center gap-3"
+              >
+                {card.aiStatus === 'analyzing' ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+                ) : (
+                  <ShieldCheck className="w-4 h-4 text-amber-400" />
+                )}
+                {card.aiStatus === 'analyzing' ? 'Auditando Artes...' : 'Auditar Artes / Ofertas (IA)'}
+              </DropdownMenuItem>
+
+              <DropdownMenuSeparator className="bg-white/5 mx-1" />
+
               <DropdownMenuItem 
                 onClick={() => fixDescriptionWithAI(card.id, 'keep_sequence')} 
                 className="text-[11px] font-bold py-3 px-3 cursor-pointer rounded-xl hover:bg-white/5 transition-all flex items-center gap-3"

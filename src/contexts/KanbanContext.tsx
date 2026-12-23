@@ -862,6 +862,10 @@ export function KanbanProvider({ children }: { children: ReactNode }) {
         const { error } = await supabase.from('kanban_cards').update(db).eq('id', id);
         if (error) throw error;
       }, { id, from: card.column, to: column });
+
+      if (column === 'para-correcao' && card.column !== 'para-correcao') {
+        window.dispatchEvent(new CustomEvent('macmidia:auto-audit-card', { detail: { cardId: id } }));
+      }
     } catch (err: any) {
       console.error('Move card error:', err);
       // Retry once on network failure
@@ -951,6 +955,7 @@ export function KanbanProvider({ children }: { children: ReactNode }) {
     }));
 
     try {
+      const movedToCorrectionIds: string[] = [];
       await monitoring.trackPerformance('REORDER_KANBAN_CARDS', async () => {
         // Execute updates. 
         for (const u of updates) {
@@ -960,6 +965,9 @@ export function KanbanProvider({ children }: { children: ReactNode }) {
           const db: any = { position_index: u.position_index };
           
           if (u.column && u.column !== card.column) {
+            if (u.column === 'para-correcao') {
+              movedToCorrectionIds.push(u.id);
+            }
             const fromCol = currentCols.find(col => col.columnKey === card.column);
             const toCol = currentCols.find(col => col.columnKey === u.column);
             const fromTitle = fromCol?.title || card.column;
@@ -985,6 +993,10 @@ export function KanbanProvider({ children }: { children: ReactNode }) {
           await supabase.from('kanban_cards').update(db).eq('id', u.id);
         }
       });
+
+      for (const movedId of movedToCorrectionIds) {
+        window.dispatchEvent(new CustomEvent('macmidia:auto-audit-card', { detail: { cardId: movedId } }));
+      }
     } catch (error) {
       console.error('Reorder error:', error);
       toast.error('Erro ao salvar nova ordem.');

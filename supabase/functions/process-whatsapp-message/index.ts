@@ -75,7 +75,7 @@ Retorne APENAS o texto processado, pronto para ser usado como descrição do car
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        model: 'gpt-4o-mini',
+        model: 'gpt-4.1-mini',
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: `Remetente: ${senderName || 'Desconhecido'}\nTipo: ${messageType || 'text'}\n\nMensagem:\n${messageText}` },

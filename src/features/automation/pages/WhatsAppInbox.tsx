@@ -258,7 +258,7 @@ REGRAS:
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          model: 'gpt-4o',
+          model: 'gpt-4.1',
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: `Conteúdo da planilha:\n\n${rawContent}` }
@@ -380,7 +380,7 @@ Retorne em JSON: { "clientName": "Nome do Cliente", "description": "Texto criati
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          model: 'gpt-4o',
+          model: 'gpt-4.1',
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: `Remetente: ${selectedMessage.sender_name || 'Desconhecido'}\n\nMensagem:\n${selectedMessage.message_text}` },

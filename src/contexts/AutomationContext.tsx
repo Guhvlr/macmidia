@@ -53,15 +53,18 @@ export function AutomationProvider({ children }: { children: ReactNode }) {
         toast.info(`🤖 IA Auditora: Auditando ${cardLabel}...`);
       }
 
-      // TURBO: Resize images on client-side
+      // TURBO: Resize images on client-side (sem cortar na 13ª imagem; ajusta qualidade p/ lotes grandes caberem no limite de 6MB)
       const imagesBase64: string[] = [];
-      for (const url of imageUrls.slice(0, 13)) {
+      const cappedUrls = imageUrls.slice(0, 30);
+      const maxDim = cappedUrls.length > 20 ? 1300 : cappedUrls.length > 10 ? 1500 : 1800;
+      const jpegQuality = cappedUrls.length > 20 ? 0.78 : cappedUrls.length > 10 ? 0.82 : 0.9;
+
+      for (const url of cappedUrls) {
         try {
           const resp = await fetch(url);
           const blob = await resp.blob();
           const file = new File([blob], "image.jpg", { type: "image/jpeg" });
-          // Alta nitidez (1800px, 90% JPEG) para a IA ler centavos, pesos e datas sem borrar
-          const resizedBase64 = await compressImage(file, 1800, 0.9);
+          const resizedBase64 = await compressImage(file, maxDim, jpegQuality);
           const base64Data = resizedBase64.split(',')[1];
           imagesBase64.push(base64Data);
         } catch (imgErr) {

@@ -127,6 +127,7 @@ Regras:
 Retorne SOMENTE JSON válido (sem markdown):
 {
   "arte": ${index + 1},
+  "formato": "feed | stories | tv",
   "datas_visiveis": ["..."],
   "itens": [
     {
@@ -172,9 +173,9 @@ async function analyzeWithClaude(card: any, claudeKey: string, providedImages: s
     throw new Error('O card não possui descrição/pedido do cliente para comparar com a arte.');
   }
 
-  // Etapa 1: transcreve cada arte separadamente (em lotes de 3 para rapidez sem estourar rate limit)
+  // Etapa 1: transcreve cada arte separadamente (em lotes de 4 para rapidez em cards com 15-30 telas)
   const transcriptions: any[] = [];
-  const CHUNK_SIZE = 3;
+  const CHUNK_SIZE = 4;
   for (let i = 0; i < images.length; i += CHUNK_SIZE) {
     const slice = images.slice(i, i + CHUNK_SIZE);
     const batch = await Promise.all(
@@ -224,7 +225,11 @@ REGRAS CRÍTICAS:
 2. Qualquer diferença de preço em relação ao pedido final, mesmo de 1 centavo (ex: R$9,98 vs R$9,99), é ERRO.
 3. Produto presente no pedido final (não removido nos comentários) mas ausente em todas as artes é ERRO.
 4. Produto com foto que não corresponde ao texto (ex: texto diz "Coca-Cola 2L" mas foto mostra "Guaraná") é ERRO.
-5. FRAGRÂNCIAS / SABORES / DIVERSOS NA FOTO (OBRIGATÓRIO):
+5. FEED E STORIES MISTURADOS NO MESMO CARD (MUITO IMPORTANTE):
+   - É 100% NORMAL que os mesmos produtos apareçam em mais de uma arte porque o card mistura telas de Feed, Stories e TV da mesma campanha.
+   - NUNCA acuse erro de "produto repetido" ou "duplicado" quando o produto aparecer em artes diferentes (ex: aparece no Feed e novamente no Story).
+   - Só acuse erro nesse caso se o preço, peso ou texto desse produto estiver diferente entre uma arte e outra, ou se o mesmo produto estiver repetido acidentalmente dentro da MESMA tela.
+6. FRAGRÂNCIAS / SABORES / DIVERSOS NA FOTO (OBRIGATÓRIO):
    - Sempre que um produto no pedido final ou na arte indicar variedade — palavras como "Sabores", "Fragrâncias", "Diversos", "Sortidos", "Tipos" — a foto desse produto na arte NÃO pode mostrar apenas 1 sabor/fragrância/embalagem: precisa mostrar PELO MENOS 2 sabores/fragrâncias diferentes (ex: 2 ou 3 embalagens variadas juntas).
    - Se o texto disser sabores/fragrâncias/diversos mas a foto mostrar apenas 1 embalagem/sabor, marque ERRO em "Imagens" e inclua em "corrections":
      "Arte #N — Produto X (sabores/fragrâncias): foto mostra só 1 opção → colocar pelo menos 2 sabores/fragrâncias diferentes".
@@ -271,7 +276,7 @@ FORMATO DE RESPOSTA — retorne SOMENTE este JSON válido, sem markdown:
   ]
 }`;
 
-  const rawComparison = await callClaude(claudeKey, [{ type: 'text', text: comparePrompt }], 4096);
+  const rawComparison = await callClaude(claudeKey, [{ type: 'text', text: comparePrompt }], 6144);
   const parsed = extractJson(rawComparison);
 
   // Validação estrita: nunca aprovar resposta vazia ou malformada

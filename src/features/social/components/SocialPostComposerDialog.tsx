@@ -478,21 +478,18 @@ export const SocialPostComposerDialog: React.FC<SocialPostComposerDialogProps> =
 
     setIsGeneratingCaption(true);
     try {
-      // Busca as chaves da Anthropic (prioridade) e OpenAI (fallback) em uma única consulta
+      // Busca apenas a chave da OpenAI (motor econômico para legendas, sem gastar tokens da Anthropic)
       const { data: settingsRows } = await (supabase as any)
         .from('settings')
         .select('key, value')
-        .in('key', ['claude_api_key', 'openai_api_key']);
+        .eq('key', 'openai_api_key');
 
-      const claudeKey = settingsRows
-        ?.find((r: any) => r.key === 'claude_api_key')
-        ?.value?.trim();
       const openaiKey = settingsRows
         ?.find((r: any) => r.key === 'openai_api_key')
         ?.value?.trim();
 
-      if (!claudeKey && !openaiKey) {
-        toast.error('Nenhuma chave de IA encontrada (claude_api_key ou openai_api_key).');
+      if (!openaiKey) {
+        toast.error('Chave da OpenAI não encontrada nas Configurações (openai_api_key).');
         return;
       }
 
@@ -562,80 +559,21 @@ Crie as 3 opções de legenda ("ofertas", "calmo", "curto") em JSON válido, sem
 
       let parsed: any = null;
 
-      // 1. Prioridade: Claude Sonnet mais recente (mesmo motor da auditoria)
-      if (claudeKey) {
-        const claudeModels = ['claude-sonnet-5-6', 'claude-sonnet-4-6', 'claude-sonnet-4-5'];
-        const claudeContent: any[] = [
-          ...preparedImages.map(img => ({
-            type: 'image',
-            source: {
-              type: 'base64',
-              media_type: img.mediaType,
-              data: img.base64,
-            },
-          })),
-          { type: 'text', text: userInstruction },
-        ];
+      // Motor econômico e rápido da OpenAI para geração de legendas (gpt-4.1-mini, com fallback gpt-4.1)
+      const openaiModels = ['gpt-4.1-mini', 'gpt-4.1'];
+      const openaiContent: any[] = [
+        { type: 'text', text: userInstruction },
+        ...preparedImages.map(img => ({
+          type: 'image_url',
+          image_url: { url: img.dataUrl, detail: 'low' },
+        })),
+      ];
 
-        for (const model of claudeModels) {
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 30000);
-          try {
-            const res = await fetch('https://api.anthropic.com/v1/messages', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'x-api-key': claudeKey,
-                'anthropic-version': '2023-06-01',
-                'anthropic-dangerous-direct-browser-access': 'true',
-              },
-              body: JSON.stringify({
-                model,
-                max_tokens: 1500,
-                system: systemPrompt,
-                messages: [{ role: 'user', content: claudeContent }],
-              }),
-              signal: controller.signal,
-            });
-            clearTimeout(timeoutId);
-
-            if (!res.ok) {
-              if (res.status === 404) continue;
-              throw new Error(`Claude API ${res.status}`);
-            }
-
-            const data = await res.json();
-            const textBlocks = Array.isArray(data?.content)
-              ? data.content
-                  .filter((b: any) => b?.type === 'text' && typeof b?.text === 'string')
-                  .map((b: any) => b.text)
-                  .join('\n')
-                  .trim()
-              : '';
-            if (textBlocks) {
-              parsed = extractJson(textBlocks);
-              break;
-            }
-          } catch (claudeErr) {
-            clearTimeout(timeoutId);
-            console.warn(`[Legenda IA] Falha no Claude (${model}), tentando fallback:`, claudeErr);
-          }
-        }
-      }
-
-      // 2. Fallback automático: OpenAI gpt-4.1 com imagens já comprimidas
-      if (!parsed && openaiKey) {
+      let lastOpenaiErr: any = null;
+      for (const model of openaiModels) {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 30000);
         try {
-          const openaiContent: any[] = [
-            { type: 'text', text: userInstruction },
-            ...preparedImages.map(img => ({
-              type: 'image_url',
-              image_url: { url: img.dataUrl, detail: 'low' },
-            })),
-          ];
-
           const response = await fetch('https://api.openai.com/v1/chat/completions', {
             method: 'POST',
             headers: {
@@ -643,7 +581,7 @@ Crie as 3 opções de legenda ("ofertas", "calmo", "curto") em JSON válido, sem
               'Content-Type': 'application/json',
             },
             body: JSON.stringify({
-              model: 'gpt-4.1',
+              model,
               response_format: { type: 'json_object' },
               messages: [
                 { role: 'system', content: systemPrompt },
@@ -656,16 +594,24 @@ Crie as 3 opções de legenda ("ofertas", "calmo", "curto") em JSON válido, sem
           clearTimeout(timeoutId);
 
           if (!response.ok) {
-            throw new Error(`Erro na API da IA (${response.status})`);
+            lastOpenaiErr = new Error(`Erro na API da OpenAI (${response.status})`);
+            if (response.status === 404 || response.status === 400) continue;
+            throw lastOpenaiErr;
           }
 
           const data = await response.json();
           const rawContent = data?.choices?.[0]?.message?.content || '{}';
           parsed = extractJson(rawContent);
+          break;
         } catch (openaiErr) {
           clearTimeout(timeoutId);
-          throw openaiErr;
+          lastOpenaiErr = openaiErr;
+          console.warn(`[Legenda IA] Falha no modelo OpenAI (${model}):`, openaiErr);
         }
+      }
+
+      if (!parsed && lastOpenaiErr) {
+        throw lastOpenaiErr;
       }
 
       if (!parsed) {

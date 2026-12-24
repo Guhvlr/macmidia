@@ -52,21 +52,53 @@ export type NavItem = {
   icon: LucideIcon;
   label: string;
   isBeta?: boolean;
+  adminOnly?: boolean;
 };
 
-export const navItems: NavItem[] = [
-  { path: '/', icon: LayoutDashboard, label: 'Dashboard' },
-  { path: '/equipe', icon: Users, label: 'Equipe' },
-  { path: '/correcao', icon: FileEdit, label: 'Correções' },
-  { path: '/postagem', icon: LayoutGrid, label: 'Postagens' },
-  { path: '/calendario', icon: Calendar, label: 'Calendário' },
-  { path: '/cofre', icon: Folder, label: 'Banco de Dados' },
-  { path: '/relatorios', icon: FileText, label: 'Relatórios' },
-  { path: '/financeiro', icon: Wallet, label: 'Financeiro' },
-  { path: '/whatsapp', icon: Instagram, label: 'Auto Post' },
-  { path: '/produtos', icon: Home, label: 'Produtos', isBeta: true },
-  { path: '/gerador-artes', icon: Zap, label: 'MacOferta Pro' },
+export type NavSection = {
+  id: 'principal' | 'ferramentas' | 'gestao';
+  title: string;
+  shortTitle: string;
+  items: NavItem[];
+};
+
+export const navSections: NavSection[] = [
+  {
+    id: 'principal',
+    title: 'Principal',
+    shortTitle: 'PRI',
+    items: [
+      { path: '/', icon: LayoutDashboard, label: 'Dashboard' },
+      { path: '/equipe', icon: Users, label: 'Equipe' },
+      { path: '/correcao', icon: FileEdit, label: 'Correções' },
+      { path: '/postagem', icon: LayoutGrid, label: 'Postagens' },
+      { path: '/calendario', icon: Calendar, label: 'Calendário' },
+    ],
+  },
+  {
+    id: 'ferramentas',
+    title: 'Ferramentas',
+    shortTitle: 'FER',
+    items: [
+      { path: '/cofre', icon: Folder, label: 'Banco de dados' },
+      { path: '/whatsapp', icon: Instagram, label: 'Auto Post' },
+      { path: '/gerador-artes', icon: Zap, label: 'MacOferta Pro' },
+    ],
+  },
+  {
+    id: 'gestao',
+    title: 'Gestão',
+    shortTitle: 'GES',
+    items: [
+      { path: '/relatorios', icon: FileText, label: 'Relatórios' },
+      { path: '/financeiro', icon: Wallet, label: 'Financeiro' },
+      { path: '/produtividade', icon: BarChart3, label: 'Produtividade', adminOnly: true },
+      { path: '/usuarios', icon: Shield, label: 'Membros e acessos', adminOnly: true },
+    ],
+  },
 ];
+
+export const navItems: NavItem[] = navSections.flatMap((section) => section.items);
 
 interface Props {
   collapsed: boolean;
@@ -149,33 +181,36 @@ const AppSidebar = ({ collapsed, onToggle, teamOpen, onTeamToggle }: Props) => {
       }}
     >
       {/* Logo area */}
-      <div className={`flex items-center h-16 border-b border-white/[0.03] px-5 ${collapsed ? 'justify-center' : 'gap-3'}`}>
-        <img src={logoSrc} alt="Mac Mídia" className="h-6 w-6 object-contain drop-shadow-[0_0_8px_rgba(255,255,255,0.2)]" />
-        {!collapsed && (
-          <div className="animate-fade-in shrink-0">
-            <h1 className="text-[13px] font-black text-white/90 tracking-[0.2em] uppercase italic">Mac Mídia</h1>
-          </div>
-        )}
+      <div className={`flex items-center h-16 border-b border-white/[0.03] ${collapsed ? 'justify-center px-2' : 'px-4'}`}>
+        <div className={`flex items-center justify-center rounded-xl bg-white/95 shadow-sm transition-all ${collapsed ? 'p-1.5 w-11 h-9' : 'px-3 py-1.5 w-full h-10'}`}>
+          <img src={logoSrc} alt="Mac Mídia" className="h-full w-full object-contain" />
+        </div>
       </div>
 
       {/* Navigation */}
-      <nav className="flex-1 py-6 px-3 space-y-1.5 overflow-y-auto custom-scrollbar">
-        {navItems.map(({ path, icon: Icon, label, isBeta }) => {
+      <nav className="flex-1 py-4 px-3 space-y-5 overflow-y-auto custom-scrollbar">
+        {navSections.map((section) => {
           const allowedForGuest = ['/', '/calendario', '/postagem', '/whatsapp', '/instagram'];
           if (loggedUserKanbanLink && loggedUserKanbanLink !== 'none') {
             allowedForGuest.push('/equipe');
           }
-
-          if (loggedUserRole === 'GUEST' && !allowedForGuest.includes(path)) {
-            return null;
-          }
-
           const isMobile = window.innerWidth <= 768;
 
-          // Ocultar MacOferta no celular
-          if (path === '/gerador-artes' && isMobile) {
-            return null;
-          }
+          const visibleItems = section.items.filter(({ path, adminOnly }) => {
+            if (adminOnly && loggedUserRole !== 'ADMIN') return false;
+            if (loggedUserRole === 'GUEST' && !allowedForGuest.includes(path)) return false;
+            if (path === '/gerador-artes' && isMobile) return false;
+            return true;
+          });
+
+          if (visibleItems.length === 0) return null;
+
+          return (
+            <div key={section.id} className="space-y-1">
+              <div className={`mb-1.5 text-[9px] font-bold tracking-[0.2em] text-white/35 uppercase ${collapsed ? 'text-center' : 'px-3'}`}>
+                {collapsed ? section.shortTitle : section.title}
+              </div>
+              {visibleItems.map(({ path, icon: Icon, label, isBeta }) => {
 
           if (path === '/equipe') {
             return (
@@ -476,33 +511,7 @@ const AppSidebar = ({ collapsed, onToggle, teamOpen, onTeamToggle }: Props) => {
                       Beta
                     </span>
                   )}
-                </div>
-              )}
-            </button>
-          );
-        })}
-        
-        {loggedUserRole === 'ADMIN' && (
-          <>
-            <div className={`mt-8 mb-2 text-[8px] font-black tracking-[0.2em] text-white/10 uppercase ${collapsed ? 'text-center' : 'px-5'}`}>
-              {collapsed ? 'ADM' : 'Administração'}
-            </div>
-
-            <button
-              onClick={() => navigate('/produtividade')}
-              className={`relative w-full flex items-center gap-3 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all duration-200 group mb-1
-                ${collapsed ? 'justify-center px-0 py-2.5' : 'px-4 py-3'}
-                ${isActive('/produtividade')
-                  ? 'bg-primary text-white shadow-[0_0_20px_hsl(var(--primary)/0.3)]'
-                  : 'text-white/70 hover:text-white hover:bg-white/5'
-                }`}
-              title={collapsed ? 'Produtividade' : undefined}
-            >
-              <BarChart3 className={`w-4 h-4 flex-shrink-0 transition-colors ${isActive('/produtividade') ? 'text-white' : 'text-white/70 group-hover:text-white'}`} />
-              {!collapsed && (
-                <div className="flex items-center justify-between flex-1 animate-fade-in truncate">
-                  <span className="truncate">Produtividade</span>
-                  {stuckCount > 0 && (
+                  {path === '/produtividade' && stuckCount > 0 && (
                     <span className="ml-auto text-[8px] font-black uppercase bg-red-600 text-white px-1.5 py-0.5 rounded-full shadow-md animate-pulse">
                       {stuckCount} ⚠️
                     </span>
@@ -510,22 +519,11 @@ const AppSidebar = ({ collapsed, onToggle, teamOpen, onTeamToggle }: Props) => {
                 </div>
               )}
             </button>
-
-            <button
-              onClick={() => navigate('/usuarios')}
-              className={`relative w-full flex items-center gap-3 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all duration-200 group
-                ${collapsed ? 'justify-center px-0 py-2.5' : 'px-4 py-3'}
-                ${isActive('/usuarios')
-                  ? 'bg-primary text-white shadow-[0_0_20px_hsl(var(--primary)/0.3)]'
-                  : 'text-white/70 hover:text-white hover:bg-white/5'
-                }`}
-              title={collapsed ? 'Acessos' : undefined}
-            >
-              <Shield className={`w-4 h-4 flex-shrink-0 transition-colors ${isActive('/usuarios') ? 'text-white' : 'text-white/70 group-hover:text-white'}`} />
-              {!collapsed && <span className="animate-fade-in truncate">Membros / Acessos</span>}
-            </button>
-          </>
-        )}
+          );
+        })}
+            </div>
+          );
+        })}
       </nav>
 
       {/* Collapse button */}

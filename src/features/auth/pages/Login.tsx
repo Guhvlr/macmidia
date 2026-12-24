@@ -61,11 +61,10 @@ const Login = () => {
       <div className="glass-card glow-primary p-12 w-full max-w-[420px] space-y-8 animate-scale-in relative z-10">
         {/* Logo & Title */}
         <div className="text-center space-y-4">
-          <div className="inline-flex items-center justify-center w-20 h-20 rounded-2xl bg-card/60 border border-border/40 shadow-xl mb-1">
-            <img src={logoSrc} alt="Mac Mídia" className="max-w-[56px] max-h-[56px] object-contain drop-shadow-2xl" />
+          <div className="inline-flex items-center justify-center rounded-2xl bg-white/95 px-6 py-3.5 border border-white/20 shadow-xl mb-1">
+            <img src={logoSrc} alt="Mac Mídia" className="h-12 max-w-[240px] object-contain" />
           </div>
           <div>
-            <h1 className="text-3xl font-extrabold gradient-text tracking-tight">Mac Mídia</h1>
             <p className="text-muted-foreground text-sm mt-1">Acesse o painel de gestão</p>
           </div>
         </div>

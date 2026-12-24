@@ -9,8 +9,14 @@ interface AIReportSectionProps {
 export const AIReportSection = memo(({ card }: AIReportSectionProps) => {
   const { aiStatus, aiReport } = card;
 
-  // Não exibe nada se nunca foi auditado
-  if (!aiStatus && !aiReport) return null;
+  const hasReportContent = Boolean(
+    aiReport?.summary ||
+    (Array.isArray(aiReport?.checklist) && aiReport.checklist.length > 0) ||
+    (Array.isArray(aiReport?.corrections) && aiReport.corrections.length > 0)
+  );
+
+  // Não exibe nada se nunca foi auditado (mesmo que tenha a flag autoAuditEnabled salva em aiReport)
+  if (!aiStatus && !hasReportContent) return null;
 
   // Exibindo estado de análise em andamento
   if (aiStatus === 'analyzing') {
@@ -53,7 +59,7 @@ export const AIReportSection = memo(({ card }: AIReportSectionProps) => {
   }
 
   // Sem relatório ainda
-  if (!aiReport) return null;
+  if (!hasReportContent) return null;
 
   const hasErrors = aiReport.hasErrors;
   const checklist = Array.isArray(aiReport.checklist) ? aiReport.checklist : [];

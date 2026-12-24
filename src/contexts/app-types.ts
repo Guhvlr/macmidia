@@ -56,6 +56,7 @@ export interface KanbanCard {
   // AI fields
   aiStatus?: 'analyzing' | 'approved' | 'issues_found' | 'price_mismatch' | 'error' | null;
   aiReport?: any;
+  autoAuditEnabled?: boolean;
   source?: 'manual' | 'whatsapp';
   originalMessage?: string;
 }

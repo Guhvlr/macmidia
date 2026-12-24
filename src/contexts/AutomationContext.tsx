@@ -131,7 +131,7 @@ export function AutomationProvider({ children }: { children: ReactNode }) {
     const hasImages = Array.isArray(card.images) && card.images.length > 0;
     const hasDescription = Boolean((card.description || '').trim());
 
-    if (auto && (!hasImages || !hasDescription)) {
+    if (auto && (card.autoAuditEnabled === false || !hasImages || !hasDescription)) {
       return;
     }
 

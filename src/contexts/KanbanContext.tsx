@@ -79,6 +79,20 @@ function mapEmployee(row: any): Employee {
   return { id: row.id, name: row.name, role: row.role, avatar: row.avatar, photoUrl: row.photo_url || undefined, email: row.email || undefined, password: row.password || undefined };
 }
 function mapKanbanCard(row: any): KanbanCard {
+  const normalizedColumn = normalizeColumnKey(row.column || 'pendente');
+  const parsedAiReport = row.ai_report
+    ? (typeof row.ai_report === 'string' ? JSON.parse(row.ai_report) : row.ai_report)
+    : undefined;
+  const hasExistingAudit = Boolean(
+    row.ai_status ||
+    parsedAiReport?.summary ||
+    (Array.isArray(parsedAiReport?.checklist) && parsedAiReport.checklist.length > 0)
+  );
+  const autoAuditEnabled =
+    typeof parsedAiReport?.autoAuditEnabled === 'boolean'
+      ? parsedAiReport.autoAuditEnabled
+      : (!hasExistingAudit && normalizedColumn !== 'alteracao');
+
   return {
     id: row.id || '',
     clientName: row.client_name || 'Sem Nome',
@@ -93,7 +107,7 @@ function mapKanbanCard(row: any): KanbanCard {
     checklists: Array.isArray(row.checklists) ? row.checklists : [],
     comments: Array.isArray(row.comments) ? row.comments : [],
     assignedUsers: Array.isArray(row.assigned_users) ? row.assigned_users : [],
-    column: normalizeColumnKey(row.column || 'pendente'),
+    column: normalizedColumn,
     timeSpent: row.time_spent ?? 0,
     timerRunning: row.timer_running ?? false,
     timerStart: row.timer_start || undefined,
@@ -101,7 +115,8 @@ function mapKanbanCard(row: any): KanbanCard {
     position_index: row.position_index ?? 0,
     archivedAt: row.archived_at || undefined,
     aiStatus: row.ai_status || undefined,
-    aiReport: row.ai_report ? (typeof row.ai_report === 'string' ? JSON.parse(row.ai_report) : row.ai_report) : undefined,
+    aiReport: parsedAiReport,
+    autoAuditEnabled,
     source: row.source || 'manual',
     originalMessage: row.original_message || undefined,
     history: Array.isArray(row.history) ? row.history : (row.history ? (typeof row.history === 'string' ? JSON.parse(row.history) : row.history) : []),
@@ -660,7 +675,10 @@ export function KanbanProvider({ children }: { children: ReactNode }) {
           assigned_users: card.assignedUsers || [], column: targetColumn, time_spent: card.timeSpent ?? 0,
           timer_running: card.timerRunning ?? false, timer_start: card.timerStart || null, history,
           source: card.source || 'manual', original_message: card.originalMessage || null,
-          ai_status: card.aiStatus || null, ai_report: card.aiReport || null,
+          ai_status: card.aiStatus || null,
+          ai_report: card.autoAuditEnabled === false
+            ? { ...(card.aiReport || {}), autoAuditEnabled: false }
+            : (card.aiReport || null),
           position_index: position_index,
           start_date: card.startDate || null, due_date: card.dueDate || null,
           due_time: card.dueTime || null, recurrence: card.recurrence || null,
@@ -748,6 +766,13 @@ export function KanbanProvider({ children }: { children: ReactNode }) {
     if (updates.originalMessage !== undefined) db.original_message = updates.originalMessage;
     if (updates.aiStatus !== undefined) db.ai_status = updates.aiStatus;
     if (updates.aiReport !== undefined) db.ai_report = updates.aiReport;
+    if (updates.autoAuditEnabled !== undefined && updates.aiReport === undefined) {
+      const currentCard = kanbanCards.find(c => c.id === id);
+      db.ai_report = {
+        ...(currentCard?.aiReport || {}),
+        autoAuditEnabled: Boolean(updates.autoAuditEnabled),
+      };
+    }
     // Date fields
     if ('startDate' in updates) db.start_date = updates.startDate || null;
     if ('dueDate' in updates) db.due_date = updates.dueDate || null;

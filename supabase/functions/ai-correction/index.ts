@@ -438,7 +438,12 @@ Deno.serve(async (req) => {
 
     await supabase.from('kanban_cards').update({
       ai_status: analysis.hasErrors ? 'issues_found' : 'approved',
-      ai_report: analysis,
+      ai_report: {
+        ...analysis,
+        autoAuditEnabled: analysis.hasErrors
+          ? false
+          : card.ai_report?.autoAuditEnabled !== false,
+      },
       column: analysis.hasErrors ? 'alteracao' : card.column
     }).eq('id', cardId);
 

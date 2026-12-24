@@ -4,6 +4,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { 
   DropdownMenu, 
@@ -728,6 +729,55 @@ export const MembersSection = memo( ({
               </div>
             </DropdownMenuContent>
           </DropdownMenu>
+
+          <div className="mt-2.5 flex items-center gap-2">
+            <div className="flex flex-1 items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 min-w-0">
+              <div className="min-w-0">
+                <p className="text-[11px] font-bold text-white/80 leading-tight truncate">Auditoria IA</p>
+                <p className="text-[10px] text-white/40 leading-tight truncate">Ao enviar p/ correção</p>
+              </div>
+              <Switch
+                checked={card.autoAuditEnabled !== false}
+                onCheckedChange={(checked) => {
+                  saveUpdates(
+                    { autoAuditEnabled: checked },
+                    checked ? 'Ativou Auditoria IA automática' : 'Desativou Auditoria IA automática'
+                  );
+                }}
+                aria-label="Auditoria IA automática ao enviar para correção"
+              />
+            </div>
+
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={card.aiStatus === 'approved' || card.aiStatus === 'analyzing'}
+              onClick={() => {
+                saveUpdates(
+                  {
+                    aiStatus: 'approved',
+                    autoAuditEnabled: false,
+                    aiReport: {
+                      ...(card.aiReport || {}),
+                      hasErrors: false,
+                      autoAuditEnabled: false,
+                      ignoredManually: true,
+                      summary: 'Auditoria ignorada manualmente — card marcado como aprovado.',
+                      corrections: [],
+                    },
+                  },
+                  'Ignorou auditoria da IA e marcou como aprovado'
+                );
+                toast.success('Auditoria ignorada! Card marcado como aprovado.');
+              }}
+              title="Ignorar pendências da IA e marcar card como aprovado"
+              className="h-auto py-2 px-3 rounded-xl border border-emerald-500/25 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 hover:text-emerald-200 text-[10px] font-black uppercase tracking-wider shrink-0 disabled:opacity-40 disabled:pointer-events-none flex flex-col items-center justify-center leading-tight"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5 mb-0.5" />
+              <span>Ignorar</span>
+            </Button>
+          </div>
         </div>
       </div>
     </div>

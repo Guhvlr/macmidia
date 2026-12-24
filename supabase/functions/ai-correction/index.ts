@@ -1,8 +1,8 @@
 // =====================================================
-// AI Correction: Claude Sonnet (ANTHROPIC) - V3 (2 Etapas)
+// AI Correction: V4 Híbrida (2 Etapas)
 // =====================================================
-// Etapa 1: Leitura cega de cada arte (sem ver o pedido, elimina viés)
-// Etapa 2: Conferência rigorosa da transcrição vs pedido do cliente
+// Etapa 1: Leitura cega em lotes de 3 artes com gpt-4.1-mini (fallback Claude)
+// Etapa 2: Conferência rigorosa da transcrição vs pedido com Claude Sonnet
 // Deploy: supabase functions deploy ai-correction --no-verify-jwt
 // =====================================================
 
@@ -110,59 +110,160 @@ function extractJson(text: string): any {
   return JSON.parse(jsonMatch ? jsonMatch[0] : cleaned);
 }
 
-/**
- * Etapa 1: Leitura CEGA de cada arte individualmente (sem acesso ao pedido do cliente).
- * Evita que a IA "enxergue" o preço do pedido por viés de confirmação.
- */
-async function readSingleImageBlind(base64: string, index: number, claudeKey: string): Promise<any> {
-  const prompt = `Você é um transcritor visual (OCR) ultra preciso de artes de supermercado.
-Leia TUDO o que aparece nesta imagem (Arte #${index + 1}) exatamente como está escrito, sem corrigir nem adivinhar.
+const OPENAI_OCR_MODELS = ['gpt-4.1-mini', 'gpt-4.1'];
+const IMAGES_PER_OCR_BATCH = 3;
+
+function buildBatchOcrPrompt(startIndex: number, count: number): string {
+  const artNumbers = Array.from({ length: count }, (_, i) => `Arte #${startIndex + i + 1}`).join(', ');
+  return `Você é um transcritor visual (OCR) ultra preciso de artes de supermercado.
+Leia TUDO o que aparece em cada uma das ${count} imagem(ns) enviada(s) (${artNumbers}) exatamente como está escrito, sem corrigir, sem adivinhar e sem misturar itens entre artes diferentes.
 
 Regras:
 - Transcreva cada número e centavo com máxima atenção (ex: 9,98 é diferente de 9,99; 6,78 é diferente de 6,99).
 - Anote o nome do produto, peso/volume/unidade (kg, g, ml, L, un, cada), o preço exato visível e descreva brevemente o que a foto do produto mostra.
 - IMPORTANTE SOBRE FOTOS COM SABORES/FRAGRÂNCIAS: Em "foto_mostra", SEMPRE informe quantas embalagens/sabores/fragrâncias diferentes daquele produto aparecem na foto (ex: "apenas 1 embalagem sabor limão" ou "2 embalagens de sabores diferentes: uva e laranja").
-- Anote datas de validade da oferta ou dias da semana visíveis na arte.
+- Anote datas de validade da oferta ou dias da semana visíveis em cada arte.
 
-Retorne SOMENTE JSON válido (sem markdown):
+Retorne SOMENTE JSON válido (sem markdown), com um item no array "artes" para cada imagem na ordem enviada:
 {
-  "arte": ${index + 1},
-  "formato": "feed | stories | tv",
-  "datas_visiveis": ["..."],
-  "itens": [
+  "artes": [
     {
-      "produto_texto": "texto exato na arte",
-      "preco_lido": "R$ X,XX",
-      "unidade": "cada/kg/etc",
-      "foto_mostra": "descrição curta da foto do produto"
+      "arte": ${startIndex + 1},
+      "formato": "feed | stories | tv",
+      "datas_visiveis": ["..."],
+      "itens": [
+        {
+          "produto_texto": "texto exato na arte",
+          "preco_lido": "R$ X,XX",
+          "unidade": "cada/kg/etc",
+          "foto_mostra": "descrição curta da foto do produto"
+        }
+      ]
     }
   ]
 }`;
+}
 
-  const raw = await callClaude(
-    claudeKey,
-    [
-      {
-        type: 'image',
-        source: {
-          type: 'base64',
-          media_type: 'image/jpeg',
-          data: base64,
+async function readBatchWithOpenAI(
+  batch: string[],
+  startIndex: number,
+  openaiKey: string
+): Promise<any[]> {
+  const prompt = buildBatchOcrPrompt(startIndex, batch.length);
+  const content: any[] = [{ type: 'text', text: prompt }];
+  batch.forEach((b64, offset) => {
+    content.push({ type: 'text', text: `Imagem da Arte #${startIndex + offset + 1}:` });
+    content.push({
+      type: 'image_url',
+      image_url: { url: `data:image/jpeg;base64,${b64}`, detail: 'high' },
+    });
+  });
+
+  let lastErr: any = null;
+  for (const model of OPENAI_OCR_MODELS) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 45000);
+    try {
+      console.log(`[AUDITORIA OCR OPENAI] Modelo=${model} Artes ${startIndex + 1}..${startIndex + batch.length}`);
+      const response = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${openaiKey}`,
+          'Content-Type': 'application/json',
         },
-      },
-      { type: 'text', text: prompt },
-    ],
-    2048
-  );
+        body: JSON.stringify({
+          model,
+          response_format: { type: 'json_object' },
+          messages: [{ role: 'user', content }],
+          temperature: 0,
+          max_tokens: 4096,
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
 
+      if (!response.ok) {
+        const errTxt = await response.text();
+        lastErr = new Error(`OpenAI OCR Error ${response.status}: ${errTxt}`);
+        if (response.status === 404 || response.status === 400) continue;
+        throw lastErr;
+      }
+
+      const data = await response.json();
+      const raw = data?.choices?.[0]?.message?.content || '{}';
+      const parsed = extractJson(raw);
+      if (Array.isArray(parsed?.artes) && parsed.artes.length > 0) {
+        return parsed.artes;
+      }
+      return [{ arte: startIndex + 1, raw_text: raw }];
+    } catch (err: any) {
+      clearTimeout(timeoutId);
+      lastErr = err;
+      console.warn(`[AUDITORIA OCR OPENAI] Falha (${model}):`, err?.message || err);
+    }
+  }
+
+  throw lastErr || new Error('Falha no OCR via OpenAI.');
+}
+
+async function readBatchWithClaude(
+  batch: string[],
+  startIndex: number,
+  claudeKey: string
+): Promise<any[]> {
+  const prompt = buildBatchOcrPrompt(startIndex, batch.length);
+  const content: any[] = [];
+  batch.forEach((b64, offset) => {
+    content.push({ type: 'text', text: `Imagem da Arte #${startIndex + offset + 1}:` });
+    content.push({
+      type: 'image',
+      source: {
+        type: 'base64',
+        media_type: 'image/jpeg',
+        data: b64,
+      },
+    });
+  });
+  content.push({ type: 'text', text: prompt });
+
+  const raw = await callClaude(claudeKey, content, 4096);
   try {
-    return extractJson(raw);
+    const parsed = extractJson(raw);
+    if (Array.isArray(parsed?.artes) && parsed.artes.length > 0) {
+      return parsed.artes;
+    }
+    return [parsed];
   } catch {
-    return { arte: index + 1, raw_text: raw };
+    return [{ arte: startIndex + 1, raw_text: raw }];
   }
 }
 
-async function analyzeWithClaude(card: any, claudeKey: string, providedImages: string[]): Promise<any> {
+/**
+ * Etapa 1: Leitura CEGA em lotes de 3 artes (sem acesso ao pedido do cliente).
+ * Usa gpt-4.1-mini (econômico) com fallback automático para Claude caso necessário.
+ */
+async function readBatchBlind(
+  batch: string[],
+  startIndex: number,
+  claudeKey: string,
+  openaiKey?: string
+): Promise<any[]> {
+  if (openaiKey) {
+    try {
+      return await readBatchWithOpenAI(batch, startIndex, openaiKey);
+    } catch (err) {
+      console.warn('[AUDITORIA] Fallback para Claude no OCR do lote:', err);
+    }
+  }
+  return await readBatchWithClaude(batch, startIndex, claudeKey);
+}
+
+async function analyzeWithClaude(
+  card: any,
+  claudeKey: string,
+  providedImages: string[],
+  openaiKey?: string
+): Promise<any> {
   const description = (card.description || '').trim();
   const images = Array.isArray(providedImages) ? providedImages.filter(Boolean) : [];
 
@@ -173,15 +274,23 @@ async function analyzeWithClaude(card: any, claudeKey: string, providedImages: s
     throw new Error('O card não possui descrição/pedido do cliente para comparar com a arte.');
   }
 
-  // Etapa 1: transcreve cada arte separadamente (em lotes de 4 para rapidez em cards com 15-30 telas)
+  // Etapa 1: transcreve as artes em lotes de 3 imagens por chamada, rodando 3 lotes em paralelo
+  const imageBatches: { slice: string[]; startIndex: number }[] = [];
+  for (let i = 0; i < images.length; i += IMAGES_PER_OCR_BATCH) {
+    imageBatches.push({
+      slice: images.slice(i, i + IMAGES_PER_OCR_BATCH),
+      startIndex: i,
+    });
+  }
+
   const transcriptions: any[] = [];
-  const CHUNK_SIZE = 4;
-  for (let i = 0; i < images.length; i += CHUNK_SIZE) {
-    const slice = images.slice(i, i + CHUNK_SIZE);
-    const batch = await Promise.all(
-      slice.map((b64, offset) => readSingleImageBlind(b64, i + offset, claudeKey))
+  const PARALLEL_BATCHES = 3;
+  for (let i = 0; i < imageBatches.length; i += PARALLEL_BATCHES) {
+    const chunk = imageBatches.slice(i, i + PARALLEL_BATCHES);
+    const results = await Promise.all(
+      chunk.map((b) => readBatchBlind(b.slice, b.startIndex, claudeKey, openaiKey))
     );
-    transcriptions.push(...batch);
+    results.forEach((arr) => transcriptions.push(...arr));
   }
 
   // Compila comentários do card em ordem cronológica (mais antigo -> mais recente)
@@ -312,19 +421,20 @@ Deno.serve(async (req) => {
     const { cardId, imagesBase64 } = await req.json();
     currentCardId = cardId;
 
-    const [{ data: card }, { data: settings }] = await Promise.all([
+    const [{ data: card }, { data: settingsRows }] = await Promise.all([
       supabase.from('kanban_cards').select('*').eq('id', cardId).single(),
-      supabase.from('settings').select('value').eq('key', 'claude_api_key').single()
+      supabase.from('settings').select('key, value').in('key', ['claude_api_key', 'openai_api_key']),
     ]);
 
     if (!card) throw new Error('Card não encontrado.');
 
-    const claudeKey = settings?.value;
+    const claudeKey = settingsRows?.find((r: any) => r.key === 'claude_api_key')?.value?.trim();
+    const openaiKey = settingsRows?.find((r: any) => r.key === 'openai_api_key')?.value?.trim();
     if (!claudeKey) throw new Error('API Key do Claude não cadastrada nas Configurações.');
 
     await supabase.from('kanban_cards').update({ ai_status: 'analyzing' }).eq('id', cardId);
 
-    const analysis = await analyzeWithClaude(card, claudeKey, imagesBase64 || []);
+    const analysis = await analyzeWithClaude(card, claudeKey, imagesBase64 || [], openaiKey);
 
     await supabase.from('kanban_cards').update({
       ai_status: analysis.hasErrors ? 'issues_found' : 'approved',

@@ -53,11 +53,11 @@ export function AutomationProvider({ children }: { children: ReactNode }) {
         toast.info(`🤖 IA Auditora: Auditando ${cardLabel}...`);
       }
 
-      // TURBO: Resize images on client-side (sem cortar na 13ª imagem; ajusta qualidade p/ lotes grandes caberem no limite de 6MB)
+      // TURBO: Resize images on client-side (1200px / 80% JPEG equilibra nitidez de centavos e menor custo de tokens)
       const imagesBase64: string[] = [];
       const cappedUrls = imageUrls.slice(0, 30);
-      const maxDim = cappedUrls.length > 20 ? 1300 : cappedUrls.length > 10 ? 1500 : 1800;
-      const jpegQuality = cappedUrls.length > 20 ? 0.78 : cappedUrls.length > 10 ? 0.82 : 0.9;
+      const maxDim = cappedUrls.length > 20 ? 1100 : 1200;
+      const jpegQuality = 0.8;
 
       for (const url of cappedUrls) {
         try {
